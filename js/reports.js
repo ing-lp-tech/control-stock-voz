@@ -82,21 +82,36 @@ function computeSales(state, opts) {
   const total = l => round2(l.reduce((s, r) => s + conv(r, r.total), 0));
   const start = startOf(opts, sales.map(r => r.at));
   const group = opts.group === 'day' || opts.group === 'month' ? opts.group : spanDays(start, opts.to) > 62 ? 'month' : 'day';
-  const periods = buckets(start, opts.to, group).map(b => ({ ...b, count: 0, amount: 0, cost: 0, covered: 0 }));
+  const periods = buckets(start, opts.to, group).map(b => ({ ...b, count: 0, amount: 0, cost: 0, covered: 0, usd: usdAcc() }));
   const pIndex = new Map(periods.map((b, i) => [b.t, i])), bucketKey = keyOf(group);
   const bySku = new Map(), byClient = new Map(), byPay = new Map();
-  let cost = 0, covered = 0;
+  const usd = usdAcc(); // en dólares, con el blue del día de cada venta
+  let cost = 0, covered = 0, noBlue = 0, blueArs = 0, blueUsd = 0;
   for (const r of sales) {
     const k = r.subtotal ? r.total / r.subtotal : 1; // descuento repartido en las líneas
     const p = periods[pIndex.get(bucketKey(r.at))];
     if (p) { p.count++; p.amount += conv(r, r.total); }
+    const totalUsd = S.toUsd(r, r.total);
+    if (totalUsd == null) noBlue++;
+    else if (S.remitoCurrency(r) === 'ARS') { blueArs += r.total; blueUsd += totalUsd; }
+    const seen = new Map(); // líneas del mismo producto en esta venta → una sola fila en su historial
     for (const l of r.lines) {
       const amount = conv(r, l.amount) * k, item = S.findByCode(l.sku);
-      const g = bySku.get(l.sku) || { key: l.sku, item, name: l.name, amount: 0, units: 0, cost: 0, covered: 0 };
+      const g = bySku.get(l.sku) || { key: l.sku, item, name: l.name, amount: 0, units: 0, cost: 0, covered: 0, usd: usdAcc(), sales: [] };
       g.amount += amount; g.units += Number(l.units) || 0;
-      const c = l.cost > 0 ? conv(r, S.lineAmount(l.units, l.cost, l.costPer), r.costCurrency || S.currency())
-        : item?.cost > 0 ? conv(r, S.lineAmount(l.units, item.cost, S.pricePerOf(item)), S.currency()) : null;
+      const costIn = l.cost > 0 ? [S.lineAmount(l.units, l.cost, l.costPer), r.costCurrency || S.currency()]
+        : item?.cost > 0 ? [S.lineAmount(l.units, item.cost, S.pricePerOf(item)), S.currency()] : null;
+      const c = costIn ? conv(r, costIn[0], costIn[1]) : null;
       if (c != null && amount > 0) { g.cost += c; g.covered += amount; cost += c; covered += amount; if (p) { p.cost += c; p.covered += amount; } }
+      // En dólares: lo vendido y su costo con el blue de esa venta (si el costo está en dólares, va directo).
+      const aUsd = totalUsd == null ? null : S.toUsd(r, l.amount) * k, cUsd = aUsd != null && costIn ? S.toUsd(r, costIn[0], costIn[1]) : null;
+      for (const acc of [g.usd, usd, p?.usd].filter(Boolean)) addUsd(acc, aUsd, cUsd);
+      let row = seen.get(l.sku);
+      if (!row) {
+        row = { id: r.id, at: r.at, code: S.remitoCode(r), client: r.contact?.name || '', units: 0, amount: 0, blue: r.blue || null, usd: usdAcc() };
+        seen.set(l.sku, row); g.sales.push(row);
+      }
+      row.units += Number(l.units) || 0; row.amount += amount; addUsd(row.usd, aUsd, cUsd);
       bySku.set(l.sku, g);
     }
     const c = r.contact?.name || 'Sin cliente', gc = byClient.get(c) || { key: c, amount: 0, count: 0 };
@@ -110,7 +125,16 @@ function computeSales(state, opts) {
     salesTotal, salesCount: sales.length, ticket: sales.length ? salesTotal / sales.length : 0, buysTotal: total(buys), buysCount: buys.length,
     cost: round2(cost), covered: round2(covered), profit: covered ? round2(covered - cost) : null, profitCoverage: salesTotal ? covered / salesTotal : 0,
     group, periods: periods.filter(p => p.count).reverse(), bySku: sort(bySku), byClient: sort(byClient), byPay: sort(byPay),
+    // Ganancia real en dólares: solo tiene sentido si las ventas se reportan en pesos.
+    showUsd: S.reportCurrency() === 'ARS', usd, noBlue, blueAvg: blueUsd ? blueArs / blueUsd : null,
   };
+}
+// Acumulador en dólares: amount (vendido con blue), cost y covered (lo vendido que tiene costo) y missing (sin blue).
+function usdAcc() { return { amount: 0, cost: 0, covered: 0, missing: 0 }; }
+function addUsd(acc, amount, cost) {
+  if (amount == null) { acc.missing++; return; }
+  acc.amount += amount;
+  if (cost != null && amount > 0) { acc.cost += cost; acc.covered += amount; }
 }
 
 export function computeReport(state, opts) {
@@ -168,7 +192,8 @@ export function computeReport(state, opts) {
   const idle = state.items.filter(i => i.units > 0 && !moved.has(i.sku)).sort((a, b) => b.units - a.units);
 
   const sales = opts.prices ? computeSales(state, opts) : null;
-  return { sales, rows, outs, ins, totalOut: sum(outs), totalIn: sum(ins), daily, unit, label: rangeLabel(start, opts.to), bySku, byBrand, byType, byClient, bySupplier, people: [...people.values()].sort((a, b) => b.moves - a.moves), fixes, shortCounts, noClient, offHours, manual, idle, remitos };
+  const avg = opts.prices ? computeUsdAverages(state, opts.avg) : null; // su propio período (por defecto, todo hasta hoy)
+  return { sales, avg, rows, outs, ins, totalOut: sum(outs), totalIn: sum(ins), daily, unit, label: rangeLabel(start, opts.to), bySku, byBrand, byType, byClient, bySupplier, people: [...people.values()].sort((a, b) => b.moves - a.moves), fixes, shortCounts, noClient, offHours, manual, idle, remitos };
 }
 
 // ---------- Gráfico: ingresos y salidas por día o mes (un eje, dos series, leyenda, tooltip y tabla) ----------
@@ -244,26 +269,77 @@ function mbars(list, { label, sub, limit = 8 }) {
 
 // Tabla de vendido / costo / ganancia / margen (en el celular cada fila es una tarjeta).
 // El costo se marca con * cuando parte de lo vendido no tiene costo cargado: ganancia y margen se calculan sin esa parte.
-function profitCells(g) {
+// withUsd: suma lo vendido y la ganancia en dólares (con el blue del día de cada venta).
+function profitCells(g, withUsd = false) {
   const profit = g.covered ? g.covered - g.cost : null, margin = g.covered ? profit / g.covered : null, partial = g.covered < g.amount - 0.005;
   return `<td class="num" data-l="Vendido">${money(g.amount)}</td>
     <td class="num" data-l="Costo">${g.covered ? `${money(g.cost)}${partial ? '<sup title="Hay productos sin costo cargado">*</sup>' : ''}` : '<span class="muted">Sin costo</span>'}</td>
     <td class="num ${profit < 0 ? 'warn' : ''}" data-l="Ganancia">${profit == null ? '—' : money(profit)}</td>
-    <td class="num ${margin < 0 ? 'warn' : ''}" data-l="Margen">${pct(margin)}</td>`;
+    <td class="num ${margin < 0 ? 'warn' : ''}" data-l="Margen">${pct(margin)}</td>${withUsd && g.usd ? usdCells(g.usd) : ''}`;
 }
-function profitTable(head, rows, foot) {
-  return `<div class="table-wrap"><table class="table profit-table"><thead><tr><th>${head}</th><th class="num">Vendido</th><th class="num">Costo</th><th class="num">Ganancia</th><th class="num">Margen</th></tr></thead>
+const usdMoney = n => moneyIn(n, 'USD');
+const usdProfit = u => (u.covered ? u.covered - u.cost : null);
+const NO_BLUE = '<sup title="Hay ventas que todavía no tienen la cotización del dólar">†</sup>';
+function usdCells(u) {
+  const profit = usdProfit(u), none = !u.amount && u.missing;
+  return `<td class="num usd" data-l="Vendido US$">${none ? '<span class="muted">Sin cotización</span>' : `${usdMoney(u.amount)}${u.missing ? NO_BLUE : ''}`}</td>
+    <td class="num usd ${profit < 0 ? 'warn' : ''}" data-l="Ganancia US$">${profit == null ? '—' : usdMoney(profit)}</td>`;
+}
+function profitTable(head, rows, foot, withUsd = false) {
+  return `<div class="table-wrap"><table class="table profit-table${withUsd ? ' with-usd' : ''}"><thead><tr><th>${head}</th><th class="num">Vendido</th><th class="num">Costo</th><th class="num">Ganancia</th><th class="num">Margen</th>${withUsd ? '<th class="num usd">Vendido US$</th><th class="num usd">Ganancia US$</th>' : ''}</tr></thead>
     <tbody>${rows}</tbody>${foot ? `<tfoot>${foot}</tfoot>` : ''}</table></div>`;
 }
 
-function salesSection(s, r) {
+// Historial de ventas de un producto: cada venta con su fecha, lo que se llevó, el blue de ese día y lo que fue en
+// dólares; abajo el total. Tocando una venta se abre el comprobante.
+const saleDay = at => new Date(at).toLocaleDateString('es-AR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).replace(/\./g, '');
+function productSales(g, withUsd) {
+  const rows = g.sales.slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const blue = x => (x.blue ? `blue ${moneyIn(x.blue.rate, 'ARS')}${x.blue.src === 'venta' ? ' al vender' : ' del día'}` : 'sin cotización todavía');
+  const list = rows.map(x => {
+    const p = usdProfit(x.usd), none = !x.usd.amount && x.usd.missing;
+    return `<li class="ps-row" data-rp-sale="${esc(x.id)}" role="button" tabindex="0" title="Ver la venta">
+      <div class="ps-main"><strong>${esc(saleDay(x.at))}</strong><span>${esc(x.code)}${x.client ? ` · ${esc(x.client)}` : ''}</span></div>
+      <div class="ps-mid"><span>${fmt(x.units)} u. · ${money(x.amount)}</span>${withUsd ? `<span class="${x.blue ? '' : 'warn'}">${esc(blue(x))}</span>` : ''}</div>
+      ${withUsd ? `<div class="ps-usd"><strong>${none ? '—' : usdMoney(x.usd.amount)}</strong><small class="${p < 0 ? 'warn' : ''}">${p == null ? (none ? 'sin cotización' : 'sin costo') : `ganancia ${usdMoney(p)}`}</small></div>` : ''}
+    </li>`;
+  }).join('');
+  const p = usdProfit(g.usd);
+  return `<div class="ps">
+    <ul class="ps-list">${list}</ul>
+    <div class="ps-foot"><span><b>Total</b> · ${fmt(rows.length)} venta${rows.length === 1 ? '' : 's'} · ${fmt(g.units)} u. · ${money(g.amount)}</span>
+      ${withUsd ? `<span>Vendido <b>${usdMoney(g.usd.amount)}</b>${g.usd.missing ? NO_BLUE : ''} · ganancia <b class="${p < 0 ? 'warn' : ''}">${p == null ? '—' : usdMoney(p)}</b></span>` : ''}</div>
+    ${g.item ? `<a href="#" class="link ps-open" data-open-product="${esc(g.key)}">Ver ficha de ${esc(g.key)} ${icon('chevron-right', 'sm')}</a>` : ''}
+  </div>`;
+}
+
+// Tarjetas en dólares: lo vendido, su costo y la ganancia real, cada venta pasada a dólares con el blue de su día.
+function usdStats(s) {
+  if (!s.showUsd || !s.salesCount) return '';
+  const u = s.usd, profit = usdProfit(u), pending = s.noBlue;
+  return `<div class="report-stats usd-stats">
+    <div class="stat"><span>Vendido en dólares</span><strong>${usdMoney(u.amount)}</strong><small>${pending ? `<b class="warn">${fmt(pending)} venta${pending === 1 ? '' : 's'} sin cotización todavía</b>` : 'cada venta al dólar blue de su día'}</small></div>
+    <div class="stat"><span>Costo en dólares</span><strong>${u.covered ? usdMoney(u.cost) : '—'}</strong><small>${u.covered ? 'lo que te costó, en dólares' : 'Sin costos cargados'}</small></div>
+    <div class="stat"><span>Ganancia real en dólares</span><strong class="${profit < 0 ? 'warn' : ''}">${profit == null ? '—' : usdMoney(profit)}</strong><small>lo vendido menos el costo, venta por venta</small></div>
+    <div class="stat"><span>Dólar blue promedio</span><strong>${s.blueAvg ? moneyIn(s.blueAvg, 'ARS') : '—'}</strong><small>de las ventas del período (venta)</small></div>
+  </div>`;
+}
+
+function salesSection(s, r, view = {}) {
   if (!s) return '';
   if (!s.salesCount && !s.buysCount) return `<section class="panel"><div class="panel-head"><h3>${icon('cash')} Ventas con precio</h3><p>No hay ventas con precio entre el ${esc(r.label)}. Al escanear una salida, dejá encendido «Es una venta».</p></div></section>`;
   const noCost = s.profit == null, partial = !noCost && s.profitCoverage < 0.999;
   const margin = noCost ? null : s.profit / s.covered, markup = noCost || !s.cost ? null : s.profit / s.cost;
   const hint = noCost ? 'Cargá el costo de los productos para calcularla' : partial ? `sobre el ${fmt(s.profitCoverage * 100, 0)} % de lo vendido (con costo)` : 'lo vendido menos su costo';
   const unitWord = s.group === 'month' ? 'mes' : 'día';
-  const totals = { amount: s.salesTotal, cost: s.cost, covered: s.covered };
+  const totals = { amount: s.salesTotal, cost: s.cost, covered: s.covered, usd: s.usd };
+  const U = s.showUsd, open = view.open || new Set(), cols = U ? 7 : 5;
+  const blueHint = U && s.noBlue ? `<p class="hint">† ${fmt(s.noBlue)} venta${s.noBlue === 1 ? '' : 's'} todavía no ${s.noBlue === 1 ? 'tiene' : 'tienen'} la cotización del dólar: se completa${s.noBlue === 1 ? '' : 'n'} sola${s.noBlue === 1 ? '' : 's'} al abrir la app con internet.</p>` : '';
+  const skuRow = g => {
+    const on = open.has(g.key);
+    return `<tr class="pt-row" data-rp-sku="${esc(g.key)}" role="button" tabindex="0" aria-expanded="${on}"><td class="pt-main"><strong class="code">${esc(g.key)}</strong><small>${esc(name(g.item) || g.name || 'Producto eliminado')} · ${fmt(g.units)} u. · ${fmt(g.sales.length)} venta${g.sales.length === 1 ? '' : 's'}</small><span class="pt-more">${icon('chevron-right', 'sm')}${on ? 'Ocultar ventas' : 'Ver cada venta'}</span></td>${profitCells(g, U)}</tr>
+      <tr class="pt-sales" ${on ? '' : 'hidden'}><td colspan="${cols}">${on ? productSales(g, U) : ''}</td></tr>`;
+  };
   return `
   <div class="report-stats">
     <div class="stat"><span>Vendido</span><strong>${money(s.salesTotal)}</strong><small>${fmt(s.salesCount)} venta${s.salesCount === 1 ? '' : 's'} · ticket ${money(s.ticket)}</small></div>
@@ -271,19 +347,23 @@ function salesSection(s, r) {
     <div class="stat"><span>Ganancia</span><strong class="${s.profit < 0 ? 'warn' : ''}">${noCost ? '—' : money(s.profit)}</strong><small>${hint}</small></div>
     <div class="stat"><span>Margen</span><strong class="${margin < 0 ? 'warn' : ''}">${pct(margin)}</strong><small>${markup == null ? 'de cada venta' : `de cada venta · ${pct(markup)} sobre el costo`}</small></div>
   </div>
+  ${usdStats(s)}
 
   <section class="panel"><div class="panel-head split"><div><h3>${icon('cash')} Ventas por ${unitWord}</h3><p>Vendido, costo y ganancia · ${esc(r.label)}</p></div>
     <div class="segmented seg-sm" data-rp-group role="group" aria-label="Agrupar ventas"><button type="button" data-v="day" class="${s.group === 'day' ? 'active' : ''}" aria-pressed="${s.group === 'day'}">Por día</button><button type="button" data-v="month" class="${s.group === 'month' ? 'active' : ''}" aria-pressed="${s.group === 'month'}">Por mes</button></div></div>
     ${s.periods.length ? profitTable(s.group === 'month' ? 'Mes' : 'Día',
-      s.periods.map(p => `<tr><td class="pt-main"><strong>${esc(p.long)}</strong><small>${fmt(p.count)} venta${p.count === 1 ? '' : 's'}</small></td>${profitCells(p)}</tr>`).join(''),
-      s.periods.length > 1 ? `<tr><td class="pt-main"><strong>Total</strong><small>${fmt(s.salesCount)} ventas</small></td>${profitCells(totals)}</tr>` : '')
+      s.periods.map(p => `<tr><td class="pt-main"><strong>${esc(p.long)}</strong><small>${fmt(p.count)} venta${p.count === 1 ? '' : 's'}</small></td>${profitCells(p, U)}</tr>`).join(''),
+      s.periods.length > 1 ? `<tr><td class="pt-main"><strong>Total</strong><small>${fmt(s.salesCount)} ventas</small></td>${profitCells(totals, U)}</tr>` : '', U)
       : empty('No hubo ventas con precio en el período.')}
     ${partial ? '<p class="hint">* Algunas ventas tienen productos sin costo cargado: la ganancia y el margen se calculan solo con los que tienen costo.</p>' : ''}
+    ${blueHint}
   </section>
 
-  <section class="panel"><div class="panel-head"><h3>Ganancia por producto</h3><p>Lo vendido de cada producto, su costo y su margen (con descuentos)</p></div>
-    ${s.bySku.length ? profitTable('Producto', s.bySku.slice(0, 25).map(g => `<tr ${g.item ? `data-open-product="${esc(g.key)}"` : ''}><td class="pt-main"><strong class="code">${esc(g.key)}</strong><small>${esc(name(g.item) || g.name || 'Producto eliminado')} · ${fmt(g.units)} u.</small></td>${profitCells(g)}</tr>`).join(''))
-      + (s.bySku.length > 25 ? `<p class="hint">y ${s.bySku.length - 25} productos más. Exportá las ventas para ver todo.</p>` : '') : empty('Sin ventas con precio.')}
+  <section class="panel"><div class="panel-head"><h3>Ganancia por producto</h3><p>Lo vendido de cada producto, su costo y su margen (con descuentos)${U ? '. En dólares, cada venta va al blue de su día' : ''}. Tocá un producto para ver cada venta.</p></div>
+    ${s.bySku.length ? profitTable('Producto', s.bySku.slice(0, 25).map(skuRow).join(''),
+      s.bySku.length > 1 ? `<tr><td class="pt-main"><strong>Total</strong><small>${fmt(s.bySku.length)} productos · ${fmt(s.bySku.reduce((n, g) => n + g.units, 0))} u.</small></td>${profitCells(totals, U)}</tr>` : '', U)
+      + (s.bySku.length > 25 ? `<p class="hint">y ${s.bySku.length - 25} productos más (incluidos en el total). Exportá las ventas para ver todo.</p>` : '') : empty('Sin ventas con precio.')}
+    ${blueHint}
   </section>
 
   <div class="grid-2">
@@ -294,12 +374,14 @@ function salesSection(s, r) {
 const empty = t => `<p class="muted small" style="padding:8px 0">${esc(t)}</p>`;
 const when = iso => new Date(iso).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
-export function renderReport(r) {
+// view.open: productos con su historial de ventas desplegado.
+export function renderReport(r, view = {}) {
   const people = r.people.filter(p => p.who !== 'sin usuario' || p.moves);
   const alerts = r.fixes.length + r.shortCounts.length + r.offHours.length;
   const s = r.sales;
   return `<p class="rp-caption">${icon('clock', 'sm')}<span>${esc(r.label)}</span></p>
-  ${salesSection(s, r)}
+  ${salesSection(s, r, view)}
+  ${renderUsdAverages(r.avg, view.avg)}
   <div class="report-stats">
     <div class="stat"><span>Salidas</span><strong>${fmt(r.totalOut)} u.</strong><small>${dz(r.totalOut)} · ${fmt(r.outs.length)} movimientos</small></div>
     <div class="stat"><span>Ingresos</span><strong>${fmt(r.totalIn)} u.</strong><small>${dz(r.totalIn)} · ${fmt(r.ins.length)} movimientos${s?.buysCount ? ` · compras ${money(s.buysTotal)}` : ''}</small></div>
@@ -337,4 +419,83 @@ export function renderReport(r) {
 
   <section class="panel"><div class="panel-head"><h3>Sin movimiento</h3><p>Productos con stock que no se movieron en el período</p></div>
     ${r.idle.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Código</th><th>Producto</th><th class="num">Stock</th></tr></thead><tbody>${r.idle.slice(0, 15).map(i => { const d = S.displayQty(i); return `<tr data-open-product="${esc(i.sku)}"><td><b class="code">${esc(i.sku)}</b></td><td>${esc(name(i) || '—')}</td><td class="num">${fmt(d.value)} ${esc(d.unit)}</td></tr>`; }).join('')}</tbody></table></div>${r.idle.length > 15 ? `<p class="hint">y ${r.idle.length - 15} más.</p>` : ''}` : empty('Todos los productos con stock tuvieron movimiento.')}</section>`;
+}
+
+// =========================================================
+// Promedio por código en dólares (bloque aparte: no cambia nada de lo anterior)
+// =========================================================
+// Con todas las ventas del período elegido acá (por defecto, todas hasta hoy): cuánto te pagaron en promedio en
+// dólares (cada venta al blue de su día), su costo en dólares (fijo) y la ganancia. Los códigos que se venden por
+// docena se calculan por docena; los demás, por unidad.
+// El costo es el que tenía el producto al venderse; si se cargó en dólares se usa tal cual, sin cotización.
+export const AVG_PERIODS = { 0: 'Todo hasta hoy', hoy: 'Hoy', 7: 'Últimos 7 días', 30: 'Últimos 30 días', 90: 'Últimos 90 días', mes: 'Este mes', 'mes-ant': 'Mes anterior', rango: 'Elegir fechas…' };
+export function computeUsdAverages(state, sel = {}) {
+  const range = periodRange({ period: sel.period ?? '0', from: sel.from, to: sel.to });
+  const sales = periodRemitos(state.extra.remitos, range).filter(r => r.priced && !r.voided && r.kind !== 'entrada');
+  const bySku = new Map();
+  let noBlue = 0;
+  const tot = { units: 0, usd: 0, cUnits: 0, cUsd: 0, cost: 0 };
+  for (const r of sales) {
+    const k = r.subtotal ? r.total / r.subtotal : 1;
+    if (S.toUsd(r, r.total) == null) { noBlue++; continue; } // sin cotización todavía: no entra en el promedio
+    const seen = new Set();
+    for (const l of r.lines) {
+      const units = Number(l.units) || 0, item = S.findByCode(l.sku);
+      if (!units) continue;
+      const g = bySku.get(l.sku) || { key: l.sku, item, name: l.name, sales: 0, units: 0, usd: 0, cUnits: 0, cUsd: 0, cost: 0, last: r.at, lines: 0, dzLines: 0 };
+      g.lines++; if (/^docena/i.test(l.unit || '') || l.per === 'dozen') g.dzLines++;
+      if (!seen.has(l.sku)) { g.sales++; seen.add(l.sku); }
+      if (String(r.at) > String(g.last)) g.last = r.at;
+      const usd = S.toUsd(r, l.amount) * k;
+      const costIn = l.cost > 0 ? [S.lineAmount(units, l.cost, l.costPer), r.costCurrency || S.currency()]
+        : item?.cost > 0 ? [S.lineAmount(units, item.cost, S.pricePerOf(item)), S.currency()] : null;
+      const cost = costIn ? S.toUsd(r, costIn[0], costIn[1]) : null;
+      for (const a of [g, tot]) {
+        a.units += units; a.usd += usd;
+        if (cost != null) { a.cUnits += units; a.cUsd += usd; a.cost += cost; }
+      }
+      bySku.set(l.sku, g);
+    }
+  }
+  // Por docena: si el producto se carga en docenas, tiene el precio por docena o sus ventas se hicieron en docenas.
+  for (const g of bySku.values()) g.dozen = isDozen(g.item) || S.pricePerOf(g.item) === 'dozen' || (g.lines > 0 && g.dzLines === g.lines);
+  const list = [...bySku.values()].sort((a, b) => b.units - a.units);
+  tot.dozen = list.length > 0 && list.every(g => g.dozen); // con códigos mezclados, el total va por unidad
+  return { list, tot, noBlue, count: sales.length - noBlue, label: list.length || sales.length ? rangeLabel(range.from || dayKey(Math.min(...sales.map(r => new Date(r.at).getTime()))), range.to) : '' };
+}
+// Promedios de un grupo en dólares: precio, costo y ganancia (solo con lo que tiene costo), por docena si se vende
+// por docena (12 unidades) o por unidad.
+function avgOf(g) {
+  const f = g.dozen ? 12 : 1;
+  return { price: g.units ? (g.usd / g.units) * f : null, cost: g.cUnits ? (g.cost / g.cUnits) * f : null, profit: g.cUnits ? ((g.cUsd - g.cost) / g.cUnits) * f : null, margin: g.cUsd ? (g.cUsd - g.cost) / g.cUsd : null, total: g.cUnits ? g.cUsd - g.cost : null };
+}
+const isDozen = i => i?.unitName === 'unidades' && i.displayUnit === 'dozen';
+const perText = g => (g.dozen ? 'por docena' : 'por unidad');
+const qtyText = g => (g.dozen ? `${fmt(g.units / 12)} doc.` : `${fmt(g.units)} u.`);
+function avgCells(g) {
+  const a = avgOf(g), u = v => (v == null ? '—' : usdMoney(v)), per = v => (v == null ? '' : `<small>${perText(g)}</small>`);
+  return `<td class="num" data-l="Precio promedio">${u(a.price)}${per(a.price)}</td>
+    <td class="num" data-l="Costo">${a.cost == null ? '<span class="muted">Sin costo</span>' : `${u(a.cost)}${per(a.cost)}`}</td>
+    <td class="num avg-hi ${a.profit < 0 ? 'warn' : ''}" data-l="Ganancia promedio">${u(a.profit)}${a.profit == null ? '' : `<span class="avg-calc"><span>venta ${u(a.price)}</span><span>− costo ${u(a.cost)}</span></span>`}${per(a.profit)}</td>
+    <td class="num ${a.margin < 0 ? 'warn' : ''}" data-l="Margen">${pct(a.margin)}</td>
+    <td class="num ${a.total < 0 ? 'warn' : ''}" data-l="Ganancia total">${u(a.total)}</td>`;
+}
+export function renderUsdAverages(avg, sel = {}) {
+  if (!avg) return '';
+  const period = String(sel.period ?? '0'), { list, tot } = avg;
+  const opts = Object.entries(AVG_PERIODS).map(([v, t]) => `<option value="${v}" ${v === period ? 'selected' : ''}>${t}</option>`).join('');
+  const range = period === 'rango' ? periodRange({ period, from: sel.from, to: sel.to }) : null;
+  const dates = range ? `<div class="rp-range avg-range"><label><span>Desde</span><input class="input" type="date" data-avg-from value="${isoDay(range.from)}"></label><label><span>Hasta</span><input class="input" type="date" data-avg-to value="${isoDay(range.to - 1)}"></label></div>` : '';
+  const LIMIT = 50;
+  const rows = list.slice(0, LIMIT).map(g => `<tr ${g.item ? `data-open-product="${esc(g.key)}"` : ''}><td class="pt-main"><strong class="code">${esc(g.key)}</strong><small>${esc(name(g.item) || g.name || 'Producto eliminado')} · ${qtyText(g)} en ${fmt(g.sales)} venta${g.sales === 1 ? '' : 's'}</small></td>${avgCells(g)}</tr>`).join('');
+  const foot = list.length > 1 ? `<tr><td class="pt-main"><strong>Todos los códigos</strong><small>${qtyText(tot)} en ${fmt(avg.count)} venta${avg.count === 1 ? '' : 's'}</small></td>${avgCells(tot)}</tr>` : '';
+  return `<section class="panel avg-panel">
+    <div class="panel-head split"><div><span class="avg-badge">${icon('cash', 'sm')}Promedio en dólares</span><h3>Promedio por código</h3>
+      <p>En US$, por docena en los códigos que vendés por docena (si no, por unidad): cada venta al dólar blue de su día y el costo fijo en dólares${avg.label ? ` · ${esc(avg.label)}` : ''}</p></div>
+      <div class="avg-filter"><select class="input select-sm" data-avg-period aria-label="Período del promedio">${opts}</select>${dates}</div></div>
+    ${list.length ? `<div class="table-wrap"><table class="table profit-table avg-table"><thead><tr><th>Código</th><th class="num">Precio promedio</th><th class="num">Costo</th><th class="num">Ganancia promedio</th><th class="num">Margen</th><th class="num">Ganancia total</th></tr></thead>
+      <tbody>${rows}</tbody>${foot ? `<tfoot>${foot}</tfoot>` : ''}</table></div>${list.length > LIMIT ? `<p class="hint">y ${list.length - LIMIT} códigos más (incluidos en «Todos los códigos»).</p>` : ''}`
+      : empty('No hay ventas con cotización del dólar en este período.')}
+    ${avg.noBlue ? `<p class="hint">${fmt(avg.noBlue)} venta${avg.noBlue === 1 ? '' : 's'} todavía sin cotización del dólar no ${avg.noBlue === 1 ? 'entra' : 'entran'} en el promedio: se completa${avg.noBlue === 1 ? '' : 'n'} sola${avg.noBlue === 1 ? '' : 's'} al abrir la app con internet.</p>` : ''}
+  </section>`;
 }

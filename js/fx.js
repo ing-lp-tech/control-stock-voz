@@ -18,3 +18,20 @@ export async function fetchBlue() {
   }
   return null;
 }
+
+// Dólar blue (venta) de cada día desde 2011, para guardar en cada venta la cotización de su fecha (ventas viejas,
+// cargadas con fecha pasada o hechas sin internet). Devuelve Map 'AAAA-MM-DD' → cotización, o null si no respondió.
+const HISTORY_URL = 'https://api.argentinadatos.com/v1/cotizaciones/dolares/blue';
+export async function fetchBlueHistory() {
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 20000);
+  try {
+    const res = await fetch(HISTORY_URL, { signal: ctrl.signal, cache: 'no-store' });
+    if (!res.ok) return null;
+    const list = await res.json(), map = new Map();
+    for (const d of Array.isArray(list) ? list : []) {
+      const v = Number(d?.venta);
+      if (v > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d?.fecha || '')) map.set(d.fecha, v);
+    }
+    return map.size ? map : null;
+  } catch { return null; } finally { clearTimeout(timer); }
+}

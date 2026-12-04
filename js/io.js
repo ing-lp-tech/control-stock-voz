@@ -1,5 +1,5 @@
 // Exportar e importar: Excel (XLSX), CSV y copia de seguridad JSON.
-import { state, stockTypeLabel, displayQty, normalizeItem, STOCK_TYPES, enteredOf, sourceOf, serialInfo, historyKind, pricesOn, pricePerOf, remitoCode, PAYMENTS, PRICE_PER, findByCode, lineAmount, convert, remitoCurrency, currency } from './store.js';
+import { state, stockTypeLabel, displayQty, normalizeItem, STOCK_TYPES, enteredOf, sourceOf, serialInfo, historyKind, pricesOn, pricePerOf, remitoCode, PAYMENTS, PRICE_PER, findByCode, lineAmount, convert, remitoCurrency, currency, toUsd } from './store.js';
 import { loadScript, download, dateStamp, upper, num, round2, parseMoney } from './utils.js';
 import { CONFIG } from './config.js';
 
@@ -57,15 +57,23 @@ export function exportSalesCSV(remitos, name = `StockVoz_ventas_${dateStamp()}.c
   const rows = [];
   for (const r of remitos.filter(x => x.priced)) {
     const d = new Date(r.at), k = r.subtotal ? r.total / r.subtotal : 1;
-    for (const l of r.lines) { const cost = lineCost(r, l), net = round2((l.amount || 0) * k); rows.push({
-      'FECHA': d.toLocaleDateString('es-AR'), 'HORA': d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }),
-      'COMPROBANTE': remitoCode(r), 'TIPO': r.kind === 'entrada' ? 'Compra' : 'Venta', 'ESTADO': r.voided ? `Anulado: ${r.voided.reason}` : 'Válido',
-      'CLIENTE / PROVEEDOR': r.contact?.name || '', 'CÓDIGO': l.sku, 'PRODUCTO': l.name || '', 'CANTIDAD': `${l.qty} ${l.unit}`, 'UNIDADES': l.units,
-      'PRECIO': l.price || 0, 'PRECIO POR': PRICE_PER[l.per] || '', 'IMPORTE': l.amount || 0,
-      'IMPORTE CON DESCUENTO': net, 'COSTO': cost === '' ? '' : round2(cost), 'GANANCIA': cost === '' ? '' : round2(net - cost),
-      'MARGEN %': cost === '' || !net ? '' : round2(((net - cost) / net) * 100),
-      'DESCUENTO %': r.discount || 0, 'TOTAL DEL COMPROBANTE': r.total, 'MONEDA': remitoCurrency(r), 'FORMA DE PAGO': PAYMENTS[r.payment] || '', 'USUARIO': r.by || '',
-    }); }
+    // En dólares con el blue del día de la venta (ganancia real). Vacío en compras o si todavía no tiene cotización.
+    const sale = r.kind !== 'entrada', blue = sale && r.blue?.rate > 0 ? r.blue.rate : '';
+    for (const l of r.lines) {
+      const cost = lineCost(r, l), net = round2((l.amount || 0) * k);
+      const usd = sale ? toUsd(r, net) : null, usdCost = usd != null && cost !== '' ? toUsd(r, cost) : null;
+      rows.push({
+        'FECHA': d.toLocaleDateString('es-AR'), 'HORA': d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' }),
+        'COMPROBANTE': remitoCode(r), 'TIPO': r.kind === 'entrada' ? 'Compra' : 'Venta', 'ESTADO': r.voided ? `Anulado: ${r.voided.reason}` : 'Válido',
+        'CLIENTE / PROVEEDOR': r.contact?.name || '', 'CÓDIGO': l.sku, 'PRODUCTO': l.name || '', 'CANTIDAD': `${l.qty} ${l.unit}`, 'UNIDADES': l.units,
+        'PRECIO': l.price || 0, 'PRECIO POR': PRICE_PER[l.per] || '', 'IMPORTE': l.amount || 0,
+        'IMPORTE CON DESCUENTO': net, 'COSTO': cost === '' ? '' : round2(cost), 'GANANCIA': cost === '' ? '' : round2(net - cost),
+        'MARGEN %': cost === '' || !net ? '' : round2(((net - cost) / net) * 100),
+        'DESCUENTO %': r.discount || 0, 'TOTAL DEL COMPROBANTE': r.total, 'MONEDA': remitoCurrency(r),
+        'DÓLAR BLUE (VENTA)': blue, 'IMPORTE US$': usd == null ? '' : round2(usd), 'GANANCIA US$': usdCost == null ? '' : round2(usd - usdCost),
+        'FORMA DE PAGO': PAYMENTS[r.payment] || '', 'USUARIO': r.by || '',
+      });
+    }
   }
   return csvDownload(rows, name);
 }

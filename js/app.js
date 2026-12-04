@@ -4,7 +4,7 @@ import {
   byId, $, $$, esc, icon, hydrateIcons, toast, ask, fmt, txt, upper, num, debounce, relTime, busy, flashDone, shake,
   beep, vibrate, initInteractions, animateNumber, readJSON, writeJSON, initials, waLink, money, moneyIn, parseMoney, round2, setMoneyCurrency,
 } from './utils.js';
-import { fetchBlue } from './fx.js';
+import { fetchBlue, fetchBlueHistory } from './fx.js';
 import * as S from './store.js';
 import * as cloud from './cloud.js';
 import { parseSpeech, createRecognizer } from './voice.js';
@@ -253,7 +253,8 @@ function renderFxChip() {
 // Consulta el blue (al abrir, cada 30 minutos y con el botón). quiet: sin avisos si falla.
 let fxBusy = false;
 async function refreshFx(quiet = true) {
-  if (fxBusy || S.currency() !== 'USD' || !S.pricesOn()) return;
+  // Con precios en pesos también se consulta: cada venta guarda el blue del momento (ganancia real en dólares).
+  if (fxBusy || !S.pricesOn()) return;
   fxBusy = true;
   busy(byId('fxRefresh'), true);
   const fx = await fetchBlue();
@@ -263,6 +264,36 @@ async function refreshFx(quiet = true) {
   else if (!quiet) toast('No se pudo consultar el dólar blue. Se sigue usando la última cotización guardada.', 'warn');
 }
 const fxStale = () => { const l = S.fxLiveInfo(); return !l || Date.now() - new Date(l.fetchedAt || l.at).getTime() > 30 * 60000; };
+// Ventas sin el blue de su día (viejas, cargadas con fecha pasada o hechas sin internet): se completan solas con
+// el blue (venta) publicado para esa fecha. Solo en el dispositivo de la dueña: la nube no deja que un empleado
+// modifique una venta ya subida. Si un día no tiene cotización publicada, se usa la del día anterior más cercano.
+let blueHist = null, blueTriedAt = 0, blueBusy = false, blueTimer = 0;
+function scheduleSalesBlue() { clearTimeout(blueTimer); blueTimer = setTimeout(fillSalesBlue, 1500); }
+async function fillSalesBlue() {
+  if (blueBusy || !S.pricesOn() || !canManage()) return;
+  S.fillSalesBlue(); // las cobradas en pesos con el blue del momento no necesitan internet
+  if (blueHist) S.fillSalesBlue(rateOfDay);
+  // Lo que falta (p. ej. un día todavía sin publicar) se vuelve a descargar como mucho cada 30 minutos.
+  if (!S.salesWithoutBlue().length || !navigator.onLine || Date.now() - blueTriedAt < 30 * 60000) return;
+  blueBusy = true;
+  blueTriedAt = Date.now();
+  const map = await fetchBlueHistory();
+  blueBusy = false;
+  if (!map) return; // sin respuesta: se vuelve a probar más tarde
+  blueHist = { map, days: [...map.keys()].sort() };
+  S.fillSalesBlue(rateOfDay);
+}
+// Blue (venta) de un día: el publicado o el del día anterior más cercano (hasta 7 días antes).
+function rateOfDay(day) {
+  if (!blueHist) return null;
+  if (blueHist.map.has(day)) return blueHist.map.get(day);
+  const { days } = blueHist;
+  if (!days.length || day > days[days.length - 1]) return null; // todavía no se publicó
+  let lo = 0, hi = days.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (days[mid] <= day) lo = mid; else hi = mid - 1; }
+  const prev = days[lo];
+  return prev <= day && (new Date(day) - new Date(prev)) / 86400000 <= 7 ? blueHist.map.get(prev) : null;
+}
 
 // Ganancia general sobre el costo: se aplica a todos los productos con costo, menos a los de precio a mano.
 async function applyMargin() {
@@ -2260,6 +2291,13 @@ function openMove(id) {
 }
 
 let viewingRemito = null;
+// Dólar blue del día de la venta y lo que fue en dólares (ganancia real). Con precios en dólares no hace falta.
+function blueRow(r) {
+  if (!S.isSale(r) || S.remitoCurrency(r) === 'USD') return '';
+  if (!r.blue?.rate) return `<dt>Dólar blue</dt><dd class="muted">Todavía sin cotización: se completa sola al abrir la app con internet.</dd>`;
+  const usd = r.fx?.rate === r.blue.rate ? '' : ` · ${moneyIn(S.toUsd(r, r.total), 'USD')}`;
+  return `<dt>Dólar blue</dt><dd>${moneyIn(r.blue.rate, 'ARS')} (venta)${usd} <span class="muted">· ${r.blue.src === 'venta' ? 'al momento de la venta' : `del ${esc(new Date(r.at).toLocaleDateString('es-AR'))}`}</span></dd>`;
+}
 function openRemitoView(id) {
   const r = state.extra.remitos.find(x => x.id === id);
   if (!r) return;
@@ -2279,7 +2317,7 @@ function openRemitoView(id) {
       ${r.recordedAt ? `<dt>Cargada</dt><dd>${esc(dateTimeOf(r.recordedAt))} <span class="muted">(con fecha del ${esc(new Date(r.at).toLocaleDateString('es-AR'))})</span></dd>` : ''}
       ${r.contact?.address ? `<dt>Dirección</dt><dd>${esc(r.contact.address)}</dd>` : ''}
       <dt>${priced ? 'Mercadería' : 'Total'}</dt><dd>${fmt(units)} unidades (${fmt(units / 12)} docenas)</dd>
-      ${priced ? `<dt>Subtotal</dt><dd>${remMoney(r, r.subtotal)}</dd>${r.discount ? `<dt>Descuento</dt><dd>${fmt(r.discount)} % (−${remMoney(r, r.subtotal - r.total)})</dd>` : ''}<dt>Total</dt><dd><b>${remMoney(r, r.total)}</b>${r.fx?.rate ? ` <span class="muted">(${moneyIn(r.total / r.fx.rate, 'USD')})</span>` : ''}</dd>${r.fx?.rate ? `<dt>Cotización</dt><dd>${moneyIn(r.fx.rate, 'ARS')} por dólar${r.fx.source ? ` · ${esc(r.fx.source)}` : ''}</dd>` : ''}${r.payment ? `<dt>Forma de pago</dt><dd>${esc(S.PAYMENTS[r.payment] || r.payment)}</dd>` : ''}` : ''}
+      ${priced ? `<dt>Subtotal</dt><dd>${remMoney(r, r.subtotal)}</dd>${r.discount ? `<dt>Descuento</dt><dd>${fmt(r.discount)} % (−${remMoney(r, r.subtotal - r.total)})</dd>` : ''}<dt>Total</dt><dd><b>${remMoney(r, r.total)}</b>${r.fx?.rate ? ` <span class="muted">(${moneyIn(r.total / r.fx.rate, 'USD')})</span>` : ''}</dd>${r.fx?.rate ? `<dt>Cotización</dt><dd>${moneyIn(r.fx.rate, 'ARS')} por dólar${r.fx.source ? ` · ${esc(r.fx.source)}` : ''}</dd>` : ''}${blueRow(r)}${r.payment ? `<dt>Forma de pago</dt><dd>${esc(S.PAYMENTS[r.payment] || r.payment)}</dd>` : ''}` : ''}
       ${r.by ? `<dt>Preparado por</dt><dd>@${esc(r.by)}</dd>` : ''}
       ${r.note ? `<dt>Observaciones</dt><dd>${esc(r.note)}</dd>` : ''}
     </dl>
@@ -2638,7 +2676,7 @@ function ensureRemito() {
   const contact = resolveContact(byId('rmContact').value, op);
   // El número escrito queda guardado en el cliente si todavía no tenía uno.
   if (phone && contact && !contact.phone) S.saveContact({ ...contact, phone });
-  const r = S.createRemito({ kind: pr.kind, contact, lines, note: byId('rmNote').value, entryIds: pr.entryIds, sale, currency: pr.cur, fx: pr.fx, at: pr.at || null, phone });
+  const r = S.createRemito({ kind: pr.kind, contact, lines, note: byId('rmNote').value, entryIds: pr.entryIds, sale, currency: pr.cur, fx: pr.fx, at: pr.at || null, phone, blue: S.blueNow() });
   if (!r.ok) { toast(r.error, 'error'); return null; }
   pr.created = r.remito;
   if (sale && canManage() && byId('rmSavePrices')?.checked && !byId('rmSavePricesWrap').hidden) {
@@ -2718,7 +2756,10 @@ async function remitoAction(id, action) {
 // =========================================================
 // period: hoy | ayer | 7 | 30 | 90 | mes | mes-ant | rango | 0 (todo) · from/to: "AAAA-MM-DD" si se eligen fechas
 // group: cómo se agrupan las ventas (auto | day | month)
-const rp = { period: '30', from: '', to: '', user: '', group: 'auto' };
+// open: productos con su historial de ventas desplegado.
+const rp = { period: '30', from: '', to: '', user: '', group: 'auto', open: new Set() };
+// Promedio por código en dólares: período propio, por defecto todas las ventas hasta hoy.
+const rpAvg = { period: '0', from: '', to: '' };
 const rpOpts = () => ({ ...R.periodRange(rp), user: rp.user, group: rp.group });
 function renderReports() {
   if (currentView !== 'reportes' || !canManage()) return;
@@ -2727,8 +2768,8 @@ function renderReports() {
   if (rp.period === 'rango') { const { from, to } = R.periodRange(rp); byId('rpFrom').value = R.isoDay(from); byId('rpTo').value = R.isoDay(to - 1); }
   const users = [...new Set(state.history.map(h => h.by).filter(Boolean))].sort();
   byId('rpUser').innerHTML = `<option value="">Todo el equipo</option>${users.map(u => `<option value="${esc(u)}" ${u === rp.user ? 'selected' : ''}>@${esc(u)}</option>`).join('')}`;
-  const r = R.computeReport(state, { ...rpOpts(), prices: S.pricesOn() });
-  byId('rpBody').innerHTML = state.history.length ? R.renderReport(r) : `<div class="card">${emptyState('layers', 'Todavía no hay datos', 'Los reportes se arman con los movimientos que registres.')}</div>`;
+  const r = R.computeReport(state, { ...rpOpts(), prices: S.pricesOn(), avg: rpAvg });
+  byId('rpBody').innerHTML = state.history.length ? R.renderReport(r, { open: rp.open, avg: rpAvg }) : `<div class="card">${emptyState('layers', 'Todavía no hay datos', 'Los reportes se arman con los movimientos que registres.')}</div>`;
 }
 
 // =========================================================
@@ -3415,7 +3456,7 @@ function bindEvents() {
   byId('fxChip').onclick = () => refreshFx(false);
   // Cotización: al abrir, cada 30 minutos y al volver a la app.
   if (fxStale()) refreshFx();
-  setInterval(() => { if (fxStale()) refreshFx(); }, 5 * 60000);
+  setInterval(() => { if (fxStale()) refreshFx(); scheduleSalesBlue(); }, 5 * 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden && fxStale()) refreshFx(); });
   byId('eMargin').addEventListener('click', e => {
     if (e.target.closest('[data-ars-suggest]')) { e.preventDefault(); byId('ePriceArs').value = ''; editPrice = { touched: false, auto: true }; renderMargin(); return; }
@@ -3702,7 +3743,30 @@ function bindExtras() {
   byId('rpFrom').onchange = setRange;
   byId('rpTo').onchange = setRange;
   byId('rpUser').onchange = e => { rp.user = e.target.value; renderReports(); };
-  byId('rpBody').addEventListener('click', e => { const b = e.target.closest('[data-rp-group] [data-v]'); if (b) { rp.group = b.dataset.v; renderReports(); } });
+  // Ventas: agrupar por día o mes, desplegar las ventas de un producto y abrir una venta.
+  const onRpBody = e => {
+    if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+    if (e.target.closest('[data-open-product]')) return; // lo abre el manejador general
+    const b = e.target.closest('[data-rp-group] [data-v]');
+    if (b) { if (e.type === 'click') { rp.group = b.dataset.v; renderReports(); } return; }
+    const sale = e.target.closest('[data-rp-sale]');
+    if (sale) { e.preventDefault(); openRemitoView(sale.dataset.rpSale); return; }
+    const row = e.target.closest('[data-rp-sku]');
+    if (!row) return;
+    e.preventDefault();
+    const k = row.dataset.rpSku;
+    if (rp.open.has(k)) rp.open.delete(k); else rp.open.add(k);
+    renderReports();
+    byId('rpBody').querySelector(`[data-rp-sku="${CSS.escape(k)}"]`)?.focus({ preventScroll: true });
+  };
+  byId('rpBody').addEventListener('click', onRpBody);
+  byId('rpBody').addEventListener('keydown', onRpBody);
+  byId('rpBody').addEventListener('change', e => {
+    const t = e.target;
+    if (t.matches('[data-avg-period]')) { rpAvg.period = t.value; renderReports(); }
+    else if (t.matches('[data-avg-from]')) { rpAvg.from = t.value; renderReports(); }
+    else if (t.matches('[data-avg-to]')) { rpAvg.to = t.value; renderReports(); }
+  });
   byId('rpExportSales').onclick = () => { const o = rpOpts(); if (!IO.exportSalesCSV(R.periodRemitos(state.extra.remitos, o), `StockVoz_ventas_${R.rangeTag(o)}.csv`)) toast('No hay ventas ni compras con precio en el período.', 'warn'); };
   byId('rpExport').onclick = () => { const o = rpOpts(); if (!IO.exportHistoryCSV(R.periodRows(state.history, o), `StockVoz_movimientos_${R.rangeTag(o)}.csv`)) toast('No hay movimientos en el período.', 'warn'); };
   R.bindChart(byId('rpBody'));
@@ -3804,7 +3868,7 @@ function init() {
   initHardwareScanner(code => (currentView === 'precios' ? priceLookup(code) : handleScan(code, 'pistola')));
 
   // Cambios de otra pestaña: solo se muestran (esa pestaña ya los sube a la nube).
-  S.subscribe(reason => { renderAll(); if (reason !== 'tab') cloud.schedulePush(); });
+  S.subscribe(reason => { renderAll(); if (reason !== 'tab') cloud.schedulePush(); if (reason !== 'blue' && reason !== 'fx') scheduleSalesBlue(); });
   S.watchOtherTabs();
   cloud.setHooks({
     conflict: askConflict,
@@ -3816,6 +3880,7 @@ function init() {
   byId('navCount').textContent = state.items.length;
   route();
   cloud.start();
+  scheduleSalesBlue();
   registerServiceWorker();
   setInterval(() => { if (currentView === 'panel') renderPanel(); renderSync(); }, 60000);
 }

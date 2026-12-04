@@ -168,6 +168,37 @@ export function convert(n, from, to, rate = fxRate()) {
   return round2(from === 'USD' ? n * rate : n / rate);
 }
 
+// ---------- Dólar blue de cada venta (ganancia real en dólares) ----------
+// Cada venta guarda el blue (venta) de su día, aparte de la cotización con que se cobró (que puede ser fija):
+// blue = { rate, day: 'AAAA-MM-DD', src: 'venta' | 'dia' }. 'venta': el que mostraba la app al confirmarla;
+// 'dia': el publicado para esa fecha (ventas viejas, cargadas con fecha pasada o hechas sin internet).
+export const isSale = r => !!r?.priced && r.kind !== 'entrada';
+export const localDay = at => { const x = new Date(at); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
+// Blue consultado en este dispositivo en las últimas 2 horas (para guardarlo en una venta de ahora).
+export function blueNow() {
+  const at = new Date(fxLive?.fetchedAt || fxLive?.at || 0).getTime();
+  return fxLive?.rate > 0 && Date.now() - at < 2 * 3600000 ? { rate: fxLive.rate, source: fxLive.source } : null;
+}
+const fxIsBlue = fx => fx?.rate > 0 && /blue/i.test(fx.source || '');
+export const salesWithoutBlue = () => state.extra.remitos.filter(r => isSale(r) && !(r.blue?.rate > 0));
+// Completa el blue de las ventas que no lo tienen. rateOf(day) → cotización de ese día o null.
+// Si la venta se cobró en pesos con el blue del momento, se usa ese (no hace falta internet).
+export function fillSalesBlue(rateOf = () => null) {
+  let n = 0;
+  for (const r of salesWithoutBlue()) {
+    const day = localDay(r.at), own = fxIsBlue(r.fx) ? r.fx.rate : null, rate = own || rateOf(day);
+    if (rate > 0) { r.blue = { rate: round2(rate), day, src: own ? 'venta' : 'dia' }; n++; }
+  }
+  if (n) commit('blue');
+  return n;
+}
+// Importe de una venta en dólares con su blue. n está en la moneda `from`. null si hace falta el blue y no lo tiene.
+export function toUsd(r, n, from = remitoCurrency(r)) {
+  const v = Number(n) || 0;
+  if (from === 'USD') return v;
+  return r?.blue?.rate > 0 ? v / r.blue.rate : null;
+}
+
 // Margen general: el precio de venta es el costo más un porcentaje, salvo en los productos con precio a mano.
 export const marginPct = () => { const m = state.extra.settings?.margin; return typeof m === 'number' && m >= 0 ? m : null; };
 export function autoPrice(i, cost = i?.cost) {
@@ -977,7 +1008,14 @@ function mergeExtra(remoteExtra, localExtra) {
   for (const x of l.remitos) {
     const o = remitos.get(x.id);
     // Una venta anulada en este dispositivo sigue anulada aunque la nube tenga la versión anterior.
-    if (o) { if (x.voided && !o.voided) remitos.set(x.id, { ...o, voided: x.voided }); continue; }
+    // El blue de la venta completado en este dispositivo también se conserva.
+    if (o) {
+      let m = o;
+      if (x.voided && !o.voided) m = { ...m, voided: x.voided };
+      if (x.blue?.rate > 0 && !(o.blue?.rate > 0)) m = { ...m, blue: x.blue };
+      if (m !== o) remitos.set(x.id, m);
+      continue;
+    }
     const copy = { ...x };
     if (used.has(copy.number)) copy.number = ++seq;
     used.add(copy.number);
@@ -1025,7 +1063,8 @@ export function deleteContact(id) {
 // sale (opcional): { discount, payment } → queda como venta (salida) o compra (entrada), con importes y total.
 // currency: moneda en que se cobra · fx: cotización usada si se cobró en pesos con precios en dólares.
 // at: fecha de la venta si no es hoy. phone: WhatsApp al que se manda (opcional).
-export function createRemito({ kind = 'salida', contact = null, lines = [], note = '', entryIds = [], sale = null, currency: cur = 'ARS', fx = null, at = null, phone = '' }) {
+// blue: dólar blue del momento (ventas de ahora); si falta, se completa después con el del día.
+export function createRemito({ kind = 'salida', contact = null, lines = [], note = '', entryIds = [], sale = null, currency: cur = 'ARS', fx = null, at = null, phone = '', blue = null }) {
   if (!lines.length) return fail('El remito no tiene productos.');
   const number = state.extra.remitoSeq + 1;
   const remito = {
@@ -1045,6 +1084,8 @@ export function createRemito({ kind = 'salida', contact = null, lines = [], note
     const discount = Math.min(100, Math.max(0, round2(num(sale.discount))));
     Object.assign(remito, { priced: true, subtotal, discount, total: round2(subtotal * (1 - discount / 100)), payment: PAYMENTS[sale.payment] ? sale.payment : '', currency: cur === 'USD' ? 'USD' : 'ARS', costCurrency: currency() });
     if (fx?.rate > 0) remito.fx = { rate: fx.rate, source: fx.source || '' };
+    const b = at ? null : blue?.rate > 0 ? blue : fxIsBlue(fx) ? fx : null;
+    if (kind !== 'entrada' && b) remito.blue = { rate: round2(b.rate), day: localDay(remito.at), src: 'venta' };
   }
   state.extra.remitoSeq = number;
   const pos = at ? state.extra.remitos.findIndex(r => String(r.at) <= remito.at) : 0;
