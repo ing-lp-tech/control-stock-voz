@@ -67,6 +67,7 @@
   </div>
  </div>
 
+ <div id="adminAlerts"></div>
  <div class="kpis">
   <div class="kpi" data-tone="warn"><div class="kpi-top"><span class="kpi-label">Pendientes</span><span class="kpi-icon"><i data-i="clock"></i></span></div><div class="kpi-value" id="kPending">0</div><div class="kpi-foot">esperando aprobación</div></div>
   <div class="kpi" data-tone="success"><div class="kpi-top"><span class="kpi-label">Aprobados</span><span class="kpi-icon"><i data-i="check"></i></span></div><div class="kpi-value" id="kApproved">0</div><div class="kpi-foot" id="kDisabled">0 deshabilitados</div></div>
@@ -78,11 +79,18 @@
   <div class="search"><i data-i="search"></i><input id="userSearch" class="input" type="search" placeholder="Buscar por usuario, nombre, negocio o teléfono…" aria-label="Buscar usuarios"></div>
   <button class="btn btn-success" type="button" id="approveAllBtn"><i data-i="check"></i><span>Aprobar todos los pendientes</span></button>
  </div>
- <div class="chips" id="statusFilters" style="margin-bottom:14px">
+ <div class="chips" id="statusFilters" style="margin-bottom:8px">
   <button class="chip" type="button" data-s="pending">Pendientes <span class="count" id="cPending">0</span></button>
   <button class="chip" type="button" data-s="approved">Aprobados <span class="count" id="cApproved">0</span></button>
   <button class="chip" type="button" data-s="disabled">Deshabilitados <span class="count" id="cDisabled">0</span></button>
   <button class="chip" type="button" data-s="all">Todos <span class="count" id="cAll">0</span></button>
+ </div>
+ <div class="chips" id="planFilters" style="margin-bottom:14px">
+  <button class="chip" type="button" data-p="all">Todos los planes</button>
+  <button class="chip" type="button" data-p="stock">Stock <span class="count" id="pStock">0</span></button>
+  <button class="chip" type="button" data-p="precios">Stock + Precios <span class="count" id="pPrecios">0</span></button>
+  <button class="chip" type="button" data-p="tienda">Tienda <span class="count" id="pTienda">0</span></button>
+  <button class="chip" type="button" data-p="expiring">Por vencer o vencidos <span class="count" id="pExpiring">0</span></button>
  </div>
  <div class="bulk-bar" id="bulkBar" hidden>
   <strong id="bulkCount"></strong>
@@ -113,13 +121,84 @@
   <div class="card">
    <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="key"></i></span><div><h3>Clave de administrador</h3><p>Cambiala cuando quieras</p></div></div></div>
    <form id="passForm" class="stack" novalidate>
+    <div class="field" id="oldPassField" hidden><label for="oldPass">Clave actual</label><input id="oldPass" class="input" type="password" autocomplete="current-password"><p class="hint">Hace falta para que la caja fuerte de claves se abra con la clave nueva.</p></div>
     <div class="field"><label for="newPass">Nueva clave</label><input id="newPass" class="input" type="password" autocomplete="new-password" minlength="8"></div>
     <div class="field"><label for="newPass2">Repetir nueva clave</label><input id="newPass2" class="input" type="password" autocomplete="new-password" minlength="8"></div>
     <button class="btn btn-primary" type="submit"><i data-i="check"></i><span>Cambiar clave</span></button>
    </form>
   </div>
  </div>
+
+ <div class="grid-2 section-gap">
+  <div class="card">
+   <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="shield"></i></span><div><h3>Caja fuerte de claves</h3><p>Para ver la contraseña de cada cuenta</p></div></div><span class="badge" id="vaultBadge"></span></div>
+   <p class="small muted">Cada contraseña se guarda cifrada y solo se abre acá, con tu clave de administrador. Las claves que ya existían se guardan solas la próxima vez que cada usuario ingresa, o cuando le generás una nueva.</p>
+   <div class="row" style="margin-top:14px"><button class="btn btn-primary" type="button" id="vaultSetup"><i data-i="lock"></i><span>Activar caja fuerte</span></button><button class="btn btn-ghost" type="button" id="vaultReset" hidden><i data-i="refresh"></i><span>Crear caja nueva</span></button></div>
+   <p class="hint" id="vaultHint" style="margin-top:10px"></p>
+  </div>
+  <div class="card">
+   <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="users"></i></span><div><h3>Empleados por plan</h3><p>Máximo de empleados que puede crear cada cuenta</p></div></div></div>
+   <form id="limitsForm" class="stack" novalidate>
+    <div class="limits-grid">
+     <div class="field"><label for="limStock">Stock</label><input id="limStock" class="input" type="number" min="0" max="100" step="1" inputmode="numeric"></div>
+     <div class="field"><label for="limPrecios">Stock + Precios</label><input id="limPrecios" class="input" type="number" min="0" max="100" step="1" inputmode="numeric"></div>
+     <div class="field"><label for="limTienda">Tienda</label><input id="limTienda" class="input" type="number" min="0" max="100" step="1" inputmode="numeric"></div>
+    </div>
+    <p class="hint">Si bajás un límite, nadie pierde empleados: solo no pueden crear más.</p>
+    <button class="btn btn-primary" type="submit"><i data-i="check"></i><span>Guardar límites</span></button>
+   </form>
+  </div>
+ </div>
 </div>
+
+<!-- Plan, vencimiento y tienda de una cuenta -->
+<dialog class="modal modal-sm" id="planDialog">
+ <form class="modal-inner" id="planForm" novalidate autocomplete="off">
+  <div class="modal-head"><div><h3 id="pdTitle">Plan</h3><p class="muted" id="pdSub"></p></div><button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-i="x"></i></button></div>
+  <div class="modal-body stack">
+   <div class="field"><span class="label">Plan</span>
+    <div class="segmented" id="pdPlan"><button type="button" data-v="stock">Stock</button><button type="button" data-v="precios">+ Precios</button><button type="button" data-v="tienda">Tienda</button></div>
+    <p class="hint" id="pdPlanHint"></p></div>
+   <div class="field"><label for="pdExpires">Vence el</label><input id="pdExpires" class="input" type="date">
+    <div class="chips" style="margin-top:8px"><button class="chip" type="button" data-exp="1">+1 mes</button><button class="chip" type="button" data-exp="3">+3 meses</button><button class="chip" type="button" data-exp="12">+1 año</button><button class="chip" type="button" data-exp="0">Sin vencimiento</button></div>
+    <p class="hint">Al vencer, la cuenta funciona como Stock hasta que la renueves. No se borra nada.</p></div>
+   <div class="field"><label for="pdTrial">Prueba gratis de Tienda</label>
+    <select id="pdTrial" class="input"><option value="">Sin cambios</option><option value="7">7 días desde hoy</option><option value="14">14 días desde hoy</option><option value="30">30 días desde hoy</option><option value="0">Quitar la prueba</option></select>
+    <p class="hint" id="pdTrialHint"></p></div>
+   <div id="pdStore" class="stack">
+    <div class="field"><label for="pdLimit">Cupo: productos con fotos</label><input id="pdLimit" class="input" type="number" min="0" max="1000" step="1" inputmode="numeric">
+     <div class="chips" style="margin-top:8px"><button class="chip" type="button" data-limit="20">20</button><button class="chip" type="button" data-limit="40">40</button><button class="chip" type="button" data-limit="60">60</button><button class="chip" type="button" data-limit="100">100</button></div>
+     <p class="hint">Cada producto puede tener hasta 3 fotos.</p></div>
+    <div class="field"><label for="pdSlug">Dirección de la tienda</label>
+     <div class="slug-input"><span>/t/</span><input id="pdSlug" class="input mono" autocapitalize="none" spellcheck="false" maxlength="40" placeholder="kiosco-pepe"></div>
+     <p class="hint" id="pdSlugHint"></p></div>
+    <label class="switch"><input type="checkbox" id="pdPaused"><span class="track"></span><span>Pausar la tienda (deja de verse en público)</span></label>
+   </div>
+  </div>
+  <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>Cancelar</button><button type="submit" class="btn btn-primary" id="pdSave"><i data-i="check"></i>Guardar</button></div>
+ </form>
+</dialog>
+
+<!-- Clave nueva o guardada de una cuenta -->
+<dialog class="modal modal-sm" id="secretDialog">
+ <div class="modal-inner">
+  <div class="modal-head"><div><h3 id="sdTitle"></h3><p class="muted" id="sdSub"></p></div><button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-i="x"></i></button></div>
+  <div class="modal-body stack">
+   <div class="secret-box"><span id="sdPass"></span></div>
+   <p class="hint" id="sdHint"></p>
+  </div>
+  <div class="modal-actions"><button type="button" class="btn btn-ghost" id="sdCopy"><i data-i="file"></i>Copiar</button><a class="btn btn-wa" id="sdWa" href="#" target="_blank" rel="noopener noreferrer"><i data-i="whatsapp"></i>Enviar por WhatsApp</a></div>
+ </div>
+</dialog>
+
+<!-- Pide la clave de administrador (caja fuerte) -->
+<dialog class="modal modal-sm" id="apDialog">
+ <form class="modal-inner" id="apForm" novalidate autocomplete="off">
+  <div class="modal-head"><div><h3>Clave de administrador</h3><p class="muted" id="apMsg"></p></div><button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-i="x"></i></button></div>
+  <div class="modal-body"><div class="field"><label for="apPass">Clave</label><div class="pwd"><input id="apPass" class="input" type="password" autocomplete="current-password"><button type="button" class="icon-btn" data-eye aria-label="Mostrar contraseña"><i data-i="eye"></i></button></div></div></div>
+  <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>Cancelar</button><button type="submit" class="btn btn-primary"><i data-i="lock"></i>Continuar</button></div>
+ </form>
+</dialog>
 
 <!-- Mensaje si la nube no está configurada -->
 <div class="admin-login" id="notConfiguredView" hidden>

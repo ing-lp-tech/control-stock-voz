@@ -289,6 +289,7 @@
      <button class="chip" type="button" data-f="all">Todos <span class="count" id="cntAll">0</span></button>
      <button class="chip" type="button" data-f="alert">Alertas <span class="count" id="cntAlert">0</span></button>
      <button class="chip" type="button" data-f="zero">Sin stock <span class="count" id="cntZero">0</span></button>
+     <button class="chip" type="button" data-f="shop" id="chipShop" hidden>En la tienda <span class="count" id="cntShop">0</span></button>
      <button class="chip" type="button" data-f="dozen" id="chipDozen" hidden title="Precio por docena pero se venden por unidad">Revisar docenas <span class="count" id="cntDozen">0</span></button>
     </div>
     <div class="bulk-bar" id="bulkBar" hidden>
@@ -811,6 +812,25 @@
    <div class="field price-only owner-only span-2" id="ePriceArsField" hidden><label for="ePriceArs">Precio de venta en pesos (opcional, fijo)</label><input id="ePriceArs" class="input money" inputmode="decimal" placeholder="Según el dólar" autocomplete="off"></div>
    <div class="field price-only" id="ePerField"><label for="ePer">Los precios son</label><select id="ePer" class="input"><option value="unit">Por unidad</option><option value="dozen">Por docena</option></select></div>
    <p class="hint price-only span-2" id="eMargin"></p>
+   <section class="shop-box span-2" id="eShopBox" hidden>
+    <div class="shop-head"><span class="shop-title"><i data-i="store"></i>Tienda</span><span class="shop-quota" id="eShopQuota"></span></div>
+    <label class="switch"><input type="checkbox" id="eShopOn"><span class="track"></span><span>Mostrar este producto en la tienda</span></label>
+    <div class="field">
+     <span class="label">Fotos <small class="muted">· hasta 3 · la primera es la principal</small></span>
+     <div class="photo-grid" id="ePhotos"></div>
+     <input type="file" id="ePhotoFile" accept="image/*" hidden>
+     <p class="hint" id="ePhotoHint">Mejor fotos verticales, con el producto centrado y fondo liso. Se achican solas (unos 50 KB) para que la tienda cargue rápido. Se guardan apenas las subís.</p>
+    </div>
+    <div class="form-grid">
+     <div class="field"><label for="eCat">Categoría</label><div class="input-group"><select id="eCat" class="input"></select><button type="button" class="icon-btn bordered" id="eCatEdit" title="Crear o editar categorías" aria-label="Crear o editar categorías"><i data-i="layers"></i></button></div></div>
+     <div class="field" id="eSubField"><label for="eSub">Subcategoría</label><select id="eSub" class="input"></select></div>
+    </div>
+    <div class="field"><label for="eDesc">Descripción <small class="muted" id="eDescCount"></small></label><textarea id="eDesc" class="input" rows="3" maxlength="300" placeholder="Ej.: Algodón peinado 24/1. Talles S al XXL. Colores: negro, blanco y gris."></textarea></div>
+    <div class="form-grid">
+     <div class="field price-only"><label for="eOffer" id="eOfferLabel">Precio de oferta</label><input id="eOffer" class="input money" inputmode="decimal" placeholder="Opcional" autocomplete="off"><p class="hint" id="eOfferHint"></p></div>
+     <div class="field"><span class="label">Etiqueta</span><label class="switch"><input type="checkbox" id="eNew"><span class="track"></span><span>Nuevo ingreso</span></label><p class="hint" id="eNewHint"></p></div>
+    </div>
+   </section>
   </div>
   <div class="modal-actions">
    <button type="button" class="btn btn-ghost danger-text owner-only" id="eDelete"><i data-i="trash"></i>Eliminar</button>
@@ -819,6 +839,21 @@
    <button type="submit" class="btn btn-primary" id="eSave"><i data-i="check"></i>Guardar</button>
   </div>
  </form>
+</dialog>
+
+<dialog class="modal" id="catDialog">
+ <div class="modal-inner">
+  <div class="modal-head"><div><h3>Categorías de la tienda</h3><p class="muted">Son los filtros de tu tienda. Ej.: <b>Remeras</b> › Oversize, Básicas.</p></div><button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-i="x"></i></button></div>
+  <div class="modal-body stack">
+   <form class="cat-add" id="catAddForm" novalidate autocomplete="off">
+    <div class="field"><label for="catName">Nombre</label><input id="catName" class="input" maxlength="40" placeholder="Ej.: Remeras"></div>
+    <div class="field"><label for="catParent">Va en</label><select id="catParent" class="input"></select></div>
+    <button class="btn btn-primary" type="submit" id="catAdd"><i data-i="plus"></i>Agregar</button>
+   </form>
+   <div id="catList"></div>
+  </div>
+  <div class="modal-actions"><span class="grow"></span><button type="button" class="btn btn-primary" data-close>Listo</button></div>
+ </div>
 </dialog>
 
 <dialog class="modal" id="newDialog">

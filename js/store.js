@@ -47,13 +47,14 @@ export const state = {
   // removed: movimientos borrados acá que la nube todavía tiene (para que no vuelvan al combinar).
   cloud: { owner: null, rev: 0, dirty: false, lastSyncAt: null, pending: [], removed: [] },
   // Datos del negocio que se sincronizan: clientes/proveedores, remitos y ajustes (p. ej. usar precios).
-  extra: { contacts: [], remitos: [], remitoSeq: 0, settings: {} },
+  extra: { contacts: [], remitos: [], remitoSeq: 0, settings: {}, categories: [] },
 };
-const EXTRA_DEFAULT = () => ({ contacts: [], remitos: [], remitoSeq: 0, settings: {} });
+const EXTRA_DEFAULT = () => ({ contacts: [], remitos: [], remitoSeq: 0, settings: {}, categories: [] });
 const REMITOS_MAX = 500;
 export function normalizeExtra(x) {
   const e = { ...EXTRA_DEFAULT(), ...(x && typeof x === 'object' ? x : {}) };
   e.contacts = Array.isArray(e.contacts) ? e.contacts.filter(c => c && c.id) : [];
+  e.categories = Array.isArray(e.categories) ? e.categories.filter(c => c && c.id && txt(c.name)) : [];
   e.remitos = Array.isArray(e.remitos) ? e.remitos.filter(r => r && r.id) : [];
   e.remitoSeq = Math.max(0, Math.floor(num(e.remitoSeq)), ...e.remitos.map(r => num(r.number)));
   e.settings = e.settings && typeof e.settings === 'object' ? e.settings : {};
@@ -75,7 +76,10 @@ export function priceFor(item, kind = 'venta') {
   return v > 0 ? { price: v, per: pricePerOf(item) } : null;
 }
 // Ajuste del negocio (lo decide el dueño y se sincroniza con el equipo).
-export const pricesOn = () => !!state.extra.settings?.prices;
+// El plan de la cuenta puede no incluir precios (plan "Stock"): se ocultan, pero lo cargado no se borra.
+let priceGate = () => true;
+export const setPriceGate = fn => { priceGate = fn; };
+export const pricesOn = () => !!state.extra.settings?.prices && priceGate();
 const saveSettings = patch => { state.extra.settings = { ...state.extra.settings, ...patch, updatedAt: nowIso() }; };
 export function setPricesEnabled(on) {
   saveSettings({ prices: !!on });
@@ -310,11 +314,138 @@ export function undo() {
   const s = undoStack.pop();
   if (!s) return false;
   const x = JSON.parse(s);
+  // Las fotos no se deshacen (ya se subieron o se borraron en la nube): cada producto conserva las que tiene ahora.
+  const photos = new Map(state.items.map(i => [i.id, i.photos]));
+  for (const i of x.items) if (photos.has(i.id)) { if (photos.get(i.id)?.length) i.photos = photos.get(i.id); else delete i.photos; }
   state.items = x.items; state.history = x.history;
   if (x.extra) state.extra = x.extra;
   if (x.removed) state.cloud.removed = x.removed;
   commit('undo');
   return true;
+}
+
+// ---------- Tienda: datos de cada producto para el catálogo público (plan Tienda) ----------
+// desc: descripción corta · cat: id de categoría o subcategoría · shop: se muestra en la tienda
+// offer: precio de oferta { price, cur } · photos: ids de hasta 3 fotos (la primera es la principal)
+// newUntil: se muestra como "Nuevo ingreso" hasta esa fecha.
+export const STORE_KEYS = ['desc', 'cat', 'shop', 'offer', 'photos', 'newUntil'];
+export const DESC_MAX = 300;
+export const MAX_PHOTOS = 3;
+export const NEW_DAYS = 30;
+const PHOTO_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const cleanDesc = v => String(v ?? '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, DESC_MAX);
+function storeFields(i) {
+  const photos = Array.isArray(i.photos) ? [...new Set(i.photos.filter(p => PHOTO_ID.test(p)))].slice(0, MAX_PHOTOS) : [];
+  return {
+    ...(cleanDesc(i.desc) ? { desc: cleanDesc(i.desc) } : {}),
+    ...(i.cat ? { cat: String(i.cat) } : {}),
+    ...(i.shop ? { shop: true } : {}),
+    ...(cleanPrice(i.offer?.price) ? { offer: { price: cleanPrice(i.offer.price), cur: i.offer.cur === 'USD' ? 'USD' : 'ARS' } } : {}),
+    ...(photos.length ? { photos } : {}),
+    ...(i.newUntil && !Number.isNaN(Date.parse(i.newUntil)) ? { newUntil: String(i.newUntil) } : {}),
+  };
+}
+export const isNewItem = i => !!i?.newUntil && Date.parse(i.newUntil) > Date.now();
+// Moneda en la que se escriben y se muestran los precios de la tienda (la misma en que se cobra).
+export const storeCurrency = () => (chargeArs() ? 'ARS' : currency());
+// Oferta válida: en la moneda actual y menor que el precio normal (si no, no se muestra).
+export function offerFor(item) {
+  const o = item?.offer;
+  if (!o || o.cur !== storeCurrency()) return null;
+  const base = chargeArs() ? arsPriceFor(item) : priceFor(item);
+  return { price: o.price, per: pricePerOf(item), base: base?.price || null, valid: !base || o.price < base.price };
+}
+// Cambia los datos de la tienda de un producto que vengan en patch. Devuelve el detalle de lo que cambió.
+function applyStore(i, patch) {
+  const changes = [];
+  if ('shop' in patch && !!patch.shop !== !!i.shop) {
+    changes.push(patch.shop ? 'se muestra en la tienda' : 'se ocultó de la tienda');
+    if (patch.shop) i.shop = true; else delete i.shop;
+  }
+  if ('desc' in patch) {
+    const d = cleanDesc(patch.desc);
+    if (d !== (i.desc || '')) { changes.push(d ? 'descripción' : 'sin descripción'); if (d) i.desc = d; else delete i.desc; }
+  }
+  if ('cat' in patch) {
+    const c = patch.cat && findCategory(patch.cat) ? String(patch.cat) : '';
+    if (c !== (i.cat || '')) { changes.push(`categoría: ${c ? categoryPath(c) : 'ninguna'}`); if (c) i.cat = c; else delete i.cat; }
+  }
+  if ('offer' in patch) {
+    const v = cleanPrice(patch.offer), cur = storeCurrency();
+    if (v !== (i.offer?.cur === cur ? i.offer.price : null) || (!v && i.offer)) {
+      changes.push(v ? `oferta ${cur === 'USD' ? 'US$' : '$'} ${fmt(v)}` : 'sin oferta');
+      if (v) i.offer = { price: v, cur }; else delete i.offer;
+    }
+  }
+  if ('isNew' in patch && !!patch.isNew !== isNewItem(i)) {
+    changes.push(patch.isNew ? `nuevo ingreso por ${NEW_DAYS} días` : 'ya no es nuevo ingreso');
+    if (patch.isNew) i.newUntil = new Date(Date.now() + NEW_DAYS * 86400000).toISOString(); else delete i.newUntil;
+  }
+  return changes.join(', ');
+}
+// Fotos: se suben y se borran en el momento (no pasan por "Deshacer"). Se registra el cambio para sincronizar.
+export function setItemPhotos(id, photos, note = 'Fotos de la tienda') {
+  const i = findById(id);
+  if (!i) return fail('Producto no encontrado.');
+  const list = [...new Set((photos || []).filter(p => PHOTO_ID.test(p)))].slice(0, MAX_PHOTOS);
+  if (list.length) i.photos = list; else delete i.photos;
+  i.updatedAt = nowIso();
+  log('edit', 'Edición', i, { note: `${note} (${list.length} de ${MAX_PHOTOS})` });
+  commit('photos');
+  return { ok: true, item: i };
+}
+export const photoItems = () => state.items.filter(i => i.photos?.length).length;
+
+// ---------- Categorías de la tienda (las crea cada comercio) ----------
+// Lista plana: { id, name, parent (id de la categoría si es subcategoría), updatedAt, deleted? }. Solo 2 niveles.
+// Se marcan como borradas (no se eliminan) para que no "reaparezcan" al combinar con otro dispositivo.
+const CAT_MAX = 40;
+const byName = (a, b) => a.name.localeCompare(b.name, 'es', { numeric: true });
+const catList = () => (Array.isArray(state.extra.categories) ? state.extra.categories : (state.extra.categories = []));
+export const categories = () => catList().filter(c => !c.deleted && !c.parent).sort(byName);
+export const subcategories = parent => catList().filter(c => !c.deleted && c.parent === parent).sort(byName);
+export const findCategory = id => catList().find(c => c.id === id && !c.deleted && (!c.parent || catList().some(p => p.id === c.parent && !p.deleted))) || null;
+export function categoryPath(id) {
+  const c = findCategory(id);
+  if (!c) return '';
+  const p = c.parent ? findCategory(c.parent) : null;
+  return p ? `${p.name} › ${c.name}` : c.name;
+}
+// Categoría principal de un producto (si está en una subcategoría, la de arriba).
+export const mainCategoryOf = item => { const c = findCategory(item?.cat); return c ? (c.parent || c.id) : null; };
+export const categoryCount = id => state.items.filter(i => i.cat === id || (findCategory(i.cat)?.parent === id)).length;
+export function saveCategory({ id = null, name, parent = null }) {
+  const n = txt(name).replace(/\s+/g, ' ').slice(0, CAT_MAX);
+  if (!n) return fail('Escribí el nombre.');
+  const cat = id ? catList().find(c => c.id === id && !c.deleted) : null;
+  if (id && !cat) return fail('No se encontró esa categoría.');
+  const par = cat ? cat.parent || null : parent || null;
+  if (par && !findCategory(par)) return fail('No se encontró la categoría principal.');
+  if (par && findCategory(par).parent) return fail('Las subcategorías no pueden tener otras adentro.');
+  const dup = catList().find(c => !c.deleted && c.id !== id && (c.parent || null) === par && upper(c.name) === upper(n));
+  if (dup) return fail(`Ya existe ${par ? 'la subcategoría' : 'la categoría'} ${dup.name}.`);
+  if (!cat && catList().filter(c => !c.deleted).length >= 300) return fail('Llegaste al máximo de categorías.');
+  checkpoint();
+  if (cat) Object.assign(cat, { name: n, updatedAt: nowIso() });
+  else catList().push({ id: uid(), name: n, ...(par ? { parent: par } : {}), createdAt: nowIso(), updatedAt: nowIso() });
+  commit('categories');
+  return { ok: true, category: cat || catList().at(-1) };
+}
+// Borra una categoría (y sus subcategorías). Los productos quedan sin categoría; nada más se toca.
+export function deleteCategory(id) {
+  const cat = catList().find(c => c.id === id && !c.deleted);
+  if (!cat) return 0;
+  checkpoint();
+  const gone = new Set([id, ...catList().filter(c => c.parent === id).map(c => c.id)]);
+  for (const c of catList()) if (gone.has(c.id)) { c.deleted = true; c.updatedAt = nowIso(); }
+  let n = 0;
+  for (const i of state.items) {
+    if (!gone.has(i.cat)) continue;
+    delete i.cat; i.updatedAt = nowIso(); n++;
+    log('edit', 'Edición', i, { note: `Tienda: sin categoría (se borró ${cat.name})` });
+  }
+  commit('categories');
+  return n;
 }
 
 // ---------- Normalización / carga ----------
@@ -342,6 +473,7 @@ export function normalizeItem(i) {
     ...(cleanPrice(i.priceArs) ? { priceArs: cleanPrice(i.priceArs) } : {}), // precio fijo en pesos: no sigue al dólar
     // Último precio de venta puesto a mano: se conserva aunque el producto vuelva al precio configurado.
     ...(cleanPrice(i.lastManual?.price) ? { lastManual: { price: cleanPrice(i.lastManual.price), cur: i.lastManual.cur === 'USD' ? 'USD' : 'ARS', per: i.lastManual.per === 'dozen' ? 'dozen' : 'unit', at: String(i.lastManual.at || ''), ...(i.lastManual.by ? { by: String(i.lastManual.by) } : {}) } } : {}),
+    ...storeFields(i),
     updatedAt: i.updatedAt || nowIso(),
     createdAt: i.createdAt || i.updatedAt || nowIso(),
   };
@@ -633,10 +765,12 @@ export function saveItem(id, patch) {
   else if (patch.displayUnit === 'dozen' || patch.displayUnit === 'unit') i.displayUnit = patch.displayUnit;
   const unitNote = i.unitName === 'unidades' && dozenBefore !== (i.displayUnit === 'dozen') ? `se vende ${i.displayUnit === 'dozen' ? 'por docena' : 'por unidad'}` : '';
   const priceNote = applyPrices(i, patch);
+  const storeNote = applyStore(i, patch);
+  const notes = [unitNote, priceNote && `precios: ${priceNote}`, storeNote && `tienda: ${storeNote}`];
   // Solo si cambió el stock se registra el valor (al combinar con otros usuarios, fija el stock a ese número).
   log('edit', 'Edición', i, before !== i.units
-    ? { before, after: i.units, abs: true, note: ['Edición manual del stock', unitNote, priceNote && `precios: ${priceNote}`].filter(Boolean).join(' · ') }
-    : { note: [unitNote, priceNote && `precios: ${priceNote}`].filter(Boolean).join(' · ') || 'Edición de datos del producto' });
+    ? { before, after: i.units, abs: true, note: ['Edición manual del stock', ...notes].filter(Boolean).join(' · ') }
+    : { note: notes.filter(Boolean).join(' · ') || 'Edición de datos del producto' });
   commit('edit');
   return { ok: true, item: i };
 }
@@ -745,6 +879,7 @@ export function mergeItems(targetId, sourceIds) {
   for (const src of sources) {
     for (const k of ['brand', 'type', 'barcode']) if (!target[k] && src[k]) target[k] = src[k];
     for (const k of ['price', 'cost']) if (!target[k] && src[k]) { target[k] = src[k]; if (k === 'price' && src.pricePer) target.pricePer = src.pricePer; }
+    for (const k of STORE_KEYS) if (target[k] === undefined && src[k] !== undefined) target[k] = src[k]; // datos de la tienda que falten
     if (!target.minStock && src.minStock) target.minStock = src.minStock;
     [src.sku, ...(src.aliases || []), ...(src.barcode && src.barcode !== target.barcode ? [src.barcode] : [])].forEach(c => aliases.add(c));
     target.units = round2(target.units + src.units);
@@ -762,6 +897,19 @@ export function mergeItems(targetId, sourceIds) {
 }
 
 export function bulkSet(ids, field, value) {
+  if (field === 'shop' || field === 'cat') {
+    const set = new Set(ids), targets = state.items.filter(i => set.has(i.id));
+    if (!targets.length) return 0;
+    checkpoint();
+    for (const i of targets) {
+      const note = applyStore(i, field === 'shop' ? { shop: value === true || value === '1' } : { cat: value });
+      if (!note) continue;
+      i.updatedAt = nowIso();
+      log('edit', 'Edición múltiple', i, { note: `Tienda: ${note}` });
+    }
+    commit('bulk');
+    return targets.length;
+  }
   if (field === 'price' || field === 'cost' || field === 'pricePer') {
     const set = new Set(ids), targets = state.items.filter(i => set.has(i.id));
     if (!targets.length) return 0;
@@ -963,7 +1111,7 @@ export function rebase(remote) {
       // Datos del producto (marca, prenda, mínimo, docena/unidad…) editados acá: se conservan. El stock se recalcula abajo.
       // Solo con una edición: una lectura también cambia la fecha del producto, pero no debe pisar lo editado en otro lado.
       Object.assign(it, { brand: local.brand, type: local.type, barcode: local.barcode, minStock: local.minStock, stockType: local.stockType, unitName: local.unitName, displayUnit: local.displayUnit });
-      for (const k of ['price', 'cost', 'pricePer', 'priceManual', 'priceArs', 'lastManual']) { if (local[k] !== undefined) it[k] = local[k]; else delete it[k]; }
+      for (const k of ['price', 'cost', 'pricePer', 'priceManual', 'priceArs', 'lastManual', ...STORE_KEYS]) { if (local[k] !== undefined) it[k] = local[k]; else delete it[k]; }
     }
     if (h.before != null && h.after != null) {
       it.units = round2(Math.max(0, k === 'count' || h.abs ? h.after : it.units + (h.after - h.before)));
@@ -1023,7 +1171,10 @@ function mergeExtra(remoteExtra, localExtra) {
   }
   const list = [...remitos.values()].sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, REMITOS_MAX);
   const settings = String(l.settings.updatedAt || '') > String(r.settings.updatedAt || '') ? l.settings : r.settings;
-  return { ...r, contacts: [...contacts.values()], remitos: list, remitoSeq: Math.max(seq, ...list.map(x => num(x.number))), settings };
+  // Categorías de la tienda: gana la versión editada más recientemente (también si se borró).
+  const cats = new Map(r.categories.map(c => [c.id, c]));
+  for (const c of l.categories) { const o = cats.get(c.id); if (!o || String(c.updatedAt || '') > String(o.updatedAt || '')) cats.set(c.id, c); }
+  return { ...r, contacts: [...contacts.values()], categories: [...cats.values()], remitos: list, remitoSeq: Math.max(seq, ...list.map(x => num(x.number))), settings };
 }
 
 // ---------- Clientes y proveedores ----------

@@ -3,10 +3,12 @@ import { CONFIG } from './config.js';
 import {
   byId, $, $$, esc, icon, hydrateIcons, toast, ask, fmt, txt, upper, num, debounce, relTime, busy, flashDone, shake,
   beep, vibrate, initInteractions, animateNumber, readJSON, writeJSON, initials, waLink, money, moneyIn, parseMoney, round2, setMoneyCurrency,
+  PLANS, planName,
 } from './utils.js';
 import { fetchBlue, fetchBlueHistory } from './fx.js';
 import * as S from './store.js';
 import * as cloud from './cloud.js';
+import * as P from './photos.js';
 import { parseSpeech, createRecognizer } from './voice.js';
 import { initHardwareScanner, startCamera } from './scanner.js';
 import * as L from './labels.js';
@@ -214,12 +216,15 @@ function applyPricesUI() {
   pricesWereOn = on;
   if (flipped) onPricesChanged();
   document.body.classList.toggle('prices-on', on);
+  const allowed = cloud.planAllows('precios');
   byId('pricesOn').checked = on;
-  byId('pricesOn').disabled = !canManage();
-  byId('pricesHint').textContent = on
+  byId('pricesOn').disabled = !canManage() || !allowed;
+  byId('pricesHint').textContent = !allowed
+    ? 'Tu plan es Stock: los precios, ventas, compras y reportes de ganancias están en el plan Stock + Precios (lo podés pedir desde Cuenta). Si ya cargaste precios, quedan guardados.'
+    : on
     ? 'Activado: podés cargar precios en los productos y registrar ventas y compras. Si lo apagás, los precios se ocultan pero no se borran.'
     : 'Apagado: la app funciona solo como control de stock. Encendelo si además querés registrar precios, ventas y compras.';
-  if (!canManage()) byId('pricesHint').textContent += ' Solo el dueño de la cuenta puede cambiarlo.';
+  if (allowed && !canManage()) byId('pricesHint').textContent += ' Solo el dueño de la cuenta puede cambiarlo.';
   setMoneyCurrency(S.currency());
   byId('setCurrency').value = priceMode();
   renderArsSettings();
@@ -1355,16 +1360,17 @@ const inv = { q: '', filter: 'all', sort: 'sku', selected: new Set(), limit: 150
 // Productos con precio por docena que se venden por unidad: casi siempre quedaron así por error al cargarlos.
 const dozenMismatch = i => i.unitName === 'unidades' && i.displayUnit !== 'dozen' && i.pricePer === 'dozen';
 function setInvFilter(f) {
-  inv.filter = ['all', 'alert', 'zero', 'dozen'].includes(f) ? f : 'all';
+  inv.filter = ['all', 'alert', 'zero', 'dozen', 'shop'].includes(f) ? f : 'all';
   $$('#invFilters .chip').forEach(c => c.classList.toggle('active', c.dataset.f === inv.filter));
 }
 
 function invRows() {
   const q = inv.q.toLocaleLowerCase('es-AR');
-  let rows = state.items.filter(i => !q || [i.sku, i.barcode, i.brand, i.type, ...(i.aliases || [])].some(v => String(v || '').toLocaleLowerCase('es-AR').includes(q)));
+  let rows = state.items.filter(i => !q || [i.sku, i.barcode, i.brand, i.type, ...(i.aliases || []), i.cat ? S.categoryPath(i.cat) : ''].some(v => String(v || '').toLocaleLowerCase('es-AR').includes(q)));
   if (inv.filter === 'alert') rows = rows.filter(i => i.units <= 0 || S.isLow(i));
   if (inv.filter === 'zero') rows = rows.filter(i => i.units <= 0);
   if (inv.filter === 'dozen') rows = rows.filter(dozenMismatch);
+  if (inv.filter === 'shop') rows = rows.filter(i => i.shop);
   const by = {
     sku: (a, b) => a.sku.localeCompare(b.sku, 'es', { numeric: true }),
     brand: (a, b) => a.brand.localeCompare(b.brand, 'es') || a.sku.localeCompare(b.sku, 'es', { numeric: true }),
@@ -1382,13 +1388,20 @@ function itemRow(i) {
     <label class="check" title="Seleccionar"><input type="checkbox" data-act="select" ${sel ? 'checked' : ''} aria-label="Seleccionar ${esc(i.sku)}"><span></span></label>
     <div class="inv-product" data-act="edit"><div class="inv-sku mono">${esc(i.sku)}</div><div class="inv-meta">${esc(productName(i) || 'Sin marca ni prenda')}${i.barcode ? ` · ${esc(i.barcode)}` : ''}</div></div>
     <div class="inv-stock"><div class="qty ${zero ? 'is-zero' : low ? 'is-low' : ''}">${fmt(d.value)} <small>${esc(d.unit)}</small></div>${sub ? `<div class="qty-sub">${sub}</div>` : ''}${S.pricesOn() && priceText(i) ? `<div class="qty-sub price-tag">${esc(priceText(i))}</div>${S.hasFixedPrice(i) && S.suggestedPrice(i) && S.suggestedPrice(i).price !== salePrice(i)?.price ? `<div class="qty-sub muted">sugerido ${esc(moneyIn(S.suggestedPrice(i).price, saleCur()))}</div>` : ''}` : ''}</div>
-    <div class="inv-tags">${zero ? '<span class="badge badge-danger">Sin stock</span>' : low ? '<span class="badge badge-warn">Bajo mínimo</span>' : ''}<span class="badge">${esc(S.stockTypeLabel(i.stockType))}</span></div>
+    <div class="inv-tags">${zero ? '<span class="badge badge-danger">Sin stock</span>' : low ? '<span class="badge badge-warn">Bajo mínimo</span>' : ''}${shopBadge(i)}<span class="badge">${esc(S.stockTypeLabel(i.stockType))}</span></div>
     <div class="inv-actions">
       <div class="stepper sm"><button type="button" data-act="minus" title="Restar 1" aria-label="Restar 1">${icon('minus')}</button><button type="button" data-act="plus" title="Sumar 1" aria-label="Sumar 1">${icon('plus')}</button></div>
       <button class="icon-btn owner-only" type="button" data-act="history" title="Ver todos sus movimientos">${icon('history')}</button>
       <button class="icon-btn" type="button" data-act="label" title="Imprimir etiqueta">${icon('tag')}</button>
       <button class="icon-btn" type="button" data-act="edit" title="Editar">${icon('edit')}</button>
     </div></div>`;
+}
+
+// En la tienda: se muestra · cuántas fotos tiene · categoría (solo con el plan Tienda).
+function shopBadge(i) {
+  if (!tiendaPlan() || !(i.shop || i.photos?.length)) return '';
+  const bits = [i.shop ? 'Tienda' : 'Oculto', i.photos?.length ? `${i.photos.length} foto${i.photos.length === 1 ? '' : 's'}` : '', S.offerFor(i)?.valid && S.pricesOn() ? 'oferta' : '', S.isNewItem(i) ? 'nuevo' : ''].filter(Boolean);
+  return `<span class="badge ${i.shop ? 'badge-info' : ''}" title="${esc(i.cat ? S.categoryPath(i.cat) : 'Sin categoría')}">${icon('store')}${esc(bits.join(' · '))}</span>`;
 }
 
 function renderInventory() {
@@ -1399,6 +1412,8 @@ function renderInventory() {
   const mismatch = all.filter(dozenMismatch).length;
   byId('cntDozen').textContent = mismatch;
   byId('chipDozen').hidden = !mismatch && inv.filter !== 'dozen';
+  byId('cntShop').textContent = all.filter(i => i.shop).length;
+  byId('chipShop').hidden = !tiendaPlan() && inv.filter !== 'shop';
   for (const id of inv.selected) if (!S.findById(id)) inv.selected.delete(id);
   if (currentView !== 'inventario') { renderBulkBar(); return; }
 
@@ -1505,6 +1520,7 @@ function openEdit(i) {
   $('label[for="ePrice"]').textContent = `Precio de venta (${sign})`;
   $('label[for="eCost"]').textContent = `Precio de costo (${sign})`;
   renderMargin();
+  renderShopEdit(i);
   byId('editDialog').showModal();
 }
 // Prendas: elegir si se venden por docena o por unidad, y ver el stock en docenas.
@@ -1550,11 +1566,13 @@ function saveEdit(e) {
     const price = editPrice.auto ? { priceAuto: true } : editPrice.touched || S.marginPct() == null ? { price: parseMoney(byId('ePrice').value) } : {};
     prices = { ...price, cost: parseMoney(byId('eCost').value), pricePer: byId('ePer').value, ...(S.chargeArs() ? { priceArs: parseMoney(byId('ePriceArs').value) } : {}) };
   }
+  const shopErr = shopError();
+  if (shopErr) { toast(shopErr, 'error'); byId('eOffer').focus(); shake(byId('eSave')); return; }
   const r = S.saveItem(editingId, {
     sku: byId('eSku').value, barcode: byId('eBarcode').value, brand: byId('eBrand').value, type: byId('eType').value,
     units: canManage() ? byId('eUnits').value : item?.units, unitName: canManage() ? byId('eUnitName').value : item?.unitName,
     displayUnit: canManage() ? byId('eDisplay').value : item?.displayUnit,
-    minStock: byId('eMin').value, stockType: byId('eStockType').value, ...prices,
+    minStock: byId('eMin').value, stockType: byId('eStockType').value, ...prices, ...shopPatch(),
   });
   if (!r.ok) { toast(r.error, 'error'); shake(byId('eSave')); return; }
   byId('editDialog').close();
@@ -1571,11 +1589,284 @@ async function deleteEditing() {
   toast(`${i.sku} eliminado`, { action: () => S.undo() });
 }
 
+// =========================================================
+// Tienda: fotos, categorías, descripción y oferta de cada producto (plan Tienda, solo el dueño)
+// =========================================================
+let shopEdit = null; // { id, busy }
+const tiendaPlan = () => !!cloud.getSession() && cloud.account()?.plan === 'tienda';
+const shopOn = () => tiendaPlan() && canManage();
+const curSign = c => (c === 'USD' ? 'US$' : '$');
+
+function renderShopEdit(i) {
+  const box = byId('eShopBox');
+  box.hidden = !shopOn();
+  if (box.hidden) { shopEdit = null; return; }
+  shopEdit = { id: i.id, busy: false };
+  byId('eShopOn').checked = !!i.shop;
+  byId('eDesc').value = i.desc || '';
+  fillCatSelects(i.cat);
+  const cur = S.storeCurrency(), o = i.offer?.cur === cur ? i.offer.price : null;
+  byId('eOffer').value = o ? fmt(o) : '';
+  byId('eOfferLabel').textContent = `Precio de oferta (${curSign(cur)})`;
+  byId('eNew').checked = S.isNewItem(i);
+  renderShopHints();
+  renderPhotos();
+}
+// Precio de venta que queda en el formulario (en la moneda en que se cobra), para comparar con la oferta.
+function formSalePrice() {
+  const p = parseMoney(byId('ePrice').value);
+  if (!S.chargeArs()) return p;
+  const fixed = parseMoney(byId('ePriceArs').value), rate = S.fxRate();
+  return fixed || (p && rate ? S.roundArs(p * rate) : null);
+}
+function renderShopHints() {
+  if (!shopEdit) return;
+  const len = byId('eDesc').value.length;
+  byId('eDescCount').textContent = `${len}/${S.DESC_MAX}`;
+  const offer = parseMoney(byId('eOffer').value), base = formSalePrice(), cur = S.storeCurrency();
+  const per = byId('ePer').value === 'dozen' && !byId('ePerField').hidden ? ' por docena' : '';
+  const hint = byId('eOfferHint');
+  hint.classList.toggle('danger-text', !!(offer && base && offer >= base));
+  hint.textContent = !offer ? 'Se muestra con la etiqueta OFERTA y el precio anterior tachado.'
+    : !base ? `Se muestra ${moneyIn(offer, cur)}${per} con la etiqueta OFERTA.`
+    : offer >= base ? `Tiene que ser menor que el precio de venta (${moneyIn(base, cur)}).`
+    : `Antes ${moneyIn(base, cur)}, ahora ${moneyIn(offer, cur)}${per} (${fmt((1 - offer / base) * 100, 0)} % menos).`;
+  const item = S.findById(shopEdit.id);
+  byId('eNewHint').textContent = !byId('eNew').checked ? 'Aparece en "Nuevos ingresos" de la tienda.'
+    : S.isNewItem(item) ? `Se muestra como nuevo hasta el ${new Date(item.newUntil).toLocaleDateString('es-AR')}.`
+    : `Se muestra como nuevo por ${S.NEW_DAYS} días.`;
+}
+function shopPatch() {
+  if (!shopEdit || byId('eShopBox').hidden) return {};
+  return {
+    shop: byId('eShopOn').checked, desc: byId('eDesc').value, cat: selectedCat(), isNew: byId('eNew').checked,
+    ...(S.pricesOn() ? { offer: parseMoney(byId('eOffer').value) } : {}),
+  };
+}
+// Revisa la oferta antes de guardar. Devuelve el mensaje de error o ''.
+function shopError() {
+  if (!shopEdit || byId('eShopBox').hidden || !S.pricesOn()) return '';
+  const raw = byId('eOffer').value, offer = parseMoney(raw), base = formSalePrice();
+  if (txt(raw) && offer == null) return 'Revisá el precio de oferta: escribí solo el número.';
+  if (offer && base && offer >= base) return 'La oferta tiene que ser menor que el precio de venta.';
+  return '';
+}
+
+// ---------- Categorías (selects del producto) ----------
+function selectedCat() {
+  const sub = byId('eSub').value, cat = byId('eCat').value;
+  return sub && sub !== '__new' && !byId('eSubField').hidden ? sub : cat && cat !== '__new' ? cat : '';
+}
+function fillCatSelects(catId) {
+  const c = S.findCategory(catId), main = c ? c.parent || c.id : '', sub = c?.parent ? c.id : '';
+  byId('eCat').innerHTML = `<option value="">Sin categoría</option>${S.categories().map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}<option value="__new">＋ Nueva categoría…</option>`;
+  byId('eCat').value = main;
+  byId('eCat').dataset.prev = main;
+  fillSubSelect(sub);
+}
+function fillSubSelect(sub = '') {
+  const main = byId('eCat').value, ok = main && main !== '__new';
+  byId('eSubField').hidden = !ok;
+  if (!ok) { byId('eSub').innerHTML = ''; return; }
+  byId('eSub').innerHTML = `<option value="">Ninguna</option>${S.subcategories(main).map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')}<option value="__new">＋ Nueva subcategoría…</option>`;
+  byId('eSub').value = S.findCategory(sub)?.parent === main ? sub : '';
+}
+function onCatChange() {
+  if (byId('eCat').value === '__new') {
+    const prev = byId('eCat').dataset.prev || '';
+    byId('eCat').value = prev;
+    openCategories({ pick: true });
+    return;
+  }
+  byId('eCat').dataset.prev = byId('eCat').value;
+  fillSubSelect();
+}
+function onSubChange() {
+  if (byId('eSub').value !== '__new') return;
+  byId('eSub').value = '';
+  openCategories({ parent: byId('eCat').value, pick: true });
+}
+
+// ---------- Diálogo de categorías ----------
+let catCtx = { pick: false, last: null, editing: null };
+function openCategories({ parent = '', pick = false } = {}) {
+  if (!ownerOnly('editar las categorías')) return;
+  catCtx = { pick, last: null, editing: null };
+  byId('catName').value = '';
+  renderCatParent(parent);
+  renderCatList();
+  byId('catDialog').showModal();
+  setTimeout(() => byId('catName').focus(), 60);
+}
+function renderCatParent(sel = byId('catParent').value) {
+  byId('catParent').innerHTML = `<option value="">Categoría principal</option>${S.categories().map(c => `<option value="${esc(c.id)}">Subcategoría de ${esc(c.name)}</option>`).join('')}`;
+  byId('catParent').value = S.findCategory(sel) && !S.findCategory(sel).parent ? sel : '';
+  byId('catName').placeholder = byId('catParent').value ? 'Ej.: Oversize' : 'Ej.: Remeras';
+}
+function catRow(c, sub = false) {
+  const n = S.categoryCount(c.id);
+  if (catCtx.editing === c.id) {
+    return `<form class="cat-row${sub ? ' is-sub' : ''}" data-cat-form="${esc(c.id)}" novalidate><input class="input" name="name" maxlength="40" value="${esc(c.name)}" aria-label="Nuevo nombre"><button class="icon-btn" type="submit" title="Guardar" aria-label="Guardar">${icon('check')}</button><button class="icon-btn" type="button" data-cat-cancel title="Cancelar" aria-label="Cancelar">${icon('x')}</button></form>`;
+  }
+  return `<div class="cat-row${sub ? ' is-sub' : ''}"><span class="cat-name">${esc(c.name)}</span><span class="cat-count">${fmt(n)} prod.</span>
+    ${sub ? '' : `<button class="icon-btn" type="button" data-cat-sub="${esc(c.id)}" title="Agregar una subcategoría" aria-label="Agregar una subcategoría a ${esc(c.name)}">${icon('plus')}</button>`}
+    <button class="icon-btn" type="button" data-cat-edit="${esc(c.id)}" title="Cambiar el nombre" aria-label="Cambiar el nombre de ${esc(c.name)}">${icon('edit')}</button>
+    <button class="icon-btn danger-text" type="button" data-cat-del="${esc(c.id)}" title="Borrar" aria-label="Borrar ${esc(c.name)}">${icon('trash')}</button></div>`;
+}
+function renderCatList() {
+  const cats = S.categories();
+  byId('catList').innerHTML = cats.length
+    ? `<div class="cat-list">${cats.map(c => `<div class="cat-item">${catRow(c)}${S.subcategories(c.id).map(s => catRow(s, true)).join('')}</div>`).join('')}</div>`
+    : emptyState('layers', 'Todavía no hay categorías', 'Creá la primera arriba: por ejemplo Remeras, Buzos o Accesorios. Después podés agregarles subcategorías.');
+}
+function addCategory(e) {
+  e.preventDefault();
+  const r = S.saveCategory({ name: byId('catName').value, parent: byId('catParent').value || null });
+  if (!r.ok) { toast(r.error, 'error'); shake(byId('catAdd')); return; }
+  catCtx.last = r.category.id;
+  byId('catName').value = '';
+  renderCatParent();
+  renderCatList();
+  toast(`${r.category.parent ? 'Subcategoría' : 'Categoría'} ${r.category.name} agregada`);
+  byId('catName').focus();
+}
+async function onCatListClick(e) {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.catSub) { byId('catParent').value = b.dataset.catSub; renderCatParent(b.dataset.catSub); byId('catName').focus(); return; }
+  if (b.dataset.catEdit) { catCtx.editing = b.dataset.catEdit; renderCatList(); $('#catList [data-cat-form] input')?.select(); return; }
+  if (b.hasAttribute('data-cat-cancel')) { catCtx.editing = null; renderCatList(); return; }
+  if (b.dataset.catDel) {
+    const c = S.findCategory(b.dataset.catDel);
+    if (!c) return;
+    const n = S.categoryCount(c.id), subs = c.parent ? 0 : S.subcategories(c.id).length;
+    const what = [subs ? `sus ${subs} subcategoría${subs === 1 ? '' : 's'}` : '', n ? `${n} producto${n === 1 ? ' queda' : 's quedan'} sin categoría (no se borran)` : ''].filter(Boolean).join(' y ');
+    if (!(await ask({ title: `¿Borrar ${c.name}?`, message: what ? `Se borra${subs ? 'n también' : ''} ${what}.` : 'No tiene productos.', confirm: 'Borrar', danger: true }))) return;
+    S.deleteCategory(c.id);
+    renderCatParent(); renderCatList();
+    toast(`${c.name} borrada`, { action: () => { S.undo(); renderCatParent(); renderCatList(); } });
+  }
+}
+function renameCategory(e) {
+  const f = e.target.closest('[data-cat-form]');
+  if (!f) return;
+  e.preventDefault();
+  const r = S.saveCategory({ id: f.dataset.catForm, name: f.elements.name.value });
+  if (!r.ok) { toast(r.error, 'error'); return; }
+  catCtx.editing = null;
+  renderCatParent(); renderCatList();
+}
+// Al cerrar: si se abrió desde "Nueva categoría", queda elegida la última que se creó.
+function onCatDialogClose() {
+  if (!byId('editDialog').open || !shopEdit) return;
+  fillCatSelects(catCtx.pick && catCtx.last ? catCtx.last : selectedCat());
+  byId('eCat').dataset.prev = byId('eCat').value;
+}
+
+// ---------- Fotos ----------
+async function renderPhotos() {
+  if (!shopEdit) return;
+  const id = shopEdit.id, item = S.findById(id), ids = item?.photos || [];
+  const acc = cloud.account() || {}, used = acc.photo_used ?? S.photoItems(), limit = acc.photo_limit ?? 20;
+  const full = !ids.length && used >= limit;
+  const q = byId('eShopQuota');
+  q.textContent = `Productos con fotos: ${fmt(used)} de ${fmt(limit)}`;
+  q.classList.toggle('is-full', used >= limit);
+  const tiles = ids.map((pid, k) => `<div class="photo-tile" data-photo="${esc(pid)}"><div class="photo-img"><div class="photo-missing">Cargando…</div></div>${k === 0 ? '<span class="photo-main">Principal</span>' : ''}
+    <div class="photo-btns"><button type="button" data-photo-del="${esc(pid)}" title="Quitar foto" aria-label="Quitar foto ${k + 1}">${icon('trash')}</button>${k ? `<button type="button" data-photo-main="${esc(pid)}" title="Usar como principal" aria-label="Usar la foto ${k + 1} como principal">${icon('star')}</button>` : ''}</div></div>`);
+  if (ids.length < S.MAX_PHOTOS) {
+    tiles.push(`<button type="button" class="photo-add${shopEdit.busy ? ' is-loading' : ''}" id="ePhotoAdd" ${full || shopEdit.busy ? 'disabled' : ''}>${icon(full ? 'lock' : 'camera')}<span>${shopEdit.busy ? 'Subiendo…' : full ? 'Sin cupo' : 'Agregar foto'}</span></button>`);
+  }
+  byId('ePhotos').innerHTML = tiles.join('');
+  byId('ePhotoHint').innerHTML = full
+    ? `Llegaste al máximo de <b>${fmt(limit)}</b> productos con fotos. Quitale las fotos a otro producto o <a class="link" href="${waLink(CONFIG.ADMIN_WHATSAPP, `Hola, soy @${cloud.getSession()?.username}. Quiero más cupo de productos con fotos en mi tienda.`)}" target="_blank" rel="noopener noreferrer">pedí más cupo</a>.`
+    : 'Mejor fotos verticales, con el producto centrado y fondo liso. Se achican solas (unos 50 KB) para que la tienda cargue rápido. Se guardan apenas las subís.';
+  if (!ids.length) return;
+  let urls = {};
+  try { urls = await P.photoUrls(ids); } catch { /* sin conexión: se muestra el aviso */ }
+  if (shopEdit?.id !== id) return;
+  for (const pid of ids) {
+    const box = $(`#ePhotos [data-photo="${CSS.escape(pid)}"] .photo-img`);
+    if (box) box.innerHTML = urls[pid] ? `<img src="${urls[pid]}" alt="" decoding="async">` : `<div class="photo-missing">${navigator.onLine ? 'No se encontró la foto' : 'Sin conexión'}</div>`;
+  }
+}
+async function addPhotos(files) {
+  if (!shopEdit || !files.length) return;
+  const id = shopEdit.id;
+  shopEdit.busy = true;
+  renderPhotos();
+  let added = 0;
+  try {
+    for (const f of files) {
+      const item = S.findById(id);
+      if (!item || (item.photos?.length || 0) >= S.MAX_PHOTOS) break;
+      const r = await P.uploadPhoto(id, f);
+      S.setItemPhotos(id, [...(S.findById(id)?.photos || []), r.id], 'Foto agregada');
+      added++;
+    }
+    if (added) toast(added === 1 ? 'Foto guardada' : `${added} fotos guardadas`);
+  } catch (e) {
+    toast(e.message, 'error');
+  } finally {
+    if (shopEdit?.id === id) { shopEdit.busy = false; renderPhotos(); }
+  }
+}
+async function removePhoto(pid) {
+  if (!shopEdit) return;
+  if (!(await ask({ title: '¿Quitar esta foto?', message: 'Se borra de la tienda y no se puede deshacer.', confirm: 'Quitar', danger: true }))) return;
+  const id = shopEdit.id;
+  shopEdit.busy = true;
+  renderPhotos();
+  try {
+    await P.deletePhoto(pid);
+    S.setItemPhotos(id, (S.findById(id)?.photos || []).filter(x => x !== pid), 'Foto quitada');
+    toast('Foto quitada');
+  } catch (e) { toast(e.message, 'error'); }
+  finally { if (shopEdit?.id === id) { shopEdit.busy = false; renderPhotos(); } }
+}
+function mainPhoto(pid) {
+  const item = shopEdit && S.findById(shopEdit.id);
+  if (!item?.photos?.includes(pid)) return;
+  S.setItemPhotos(item.id, [pid, ...item.photos.filter(x => x !== pid)], 'Foto principal cambiada');
+  renderPhotos();
+}
+function initShopEdit() {
+  byId('ePhotos').addEventListener('click', e => {
+    const del = e.target.closest('[data-photo-del]'), main = e.target.closest('[data-photo-main]');
+    if (del) { removePhoto(del.dataset.photoDel); return; }
+    if (main) { mainPhoto(main.dataset.photoMain); return; }
+    if (e.target.closest('#ePhotoAdd')) byId('ePhotoFile').click();
+  });
+  byId('ePhotoFile').multiple = true;
+  byId('ePhotoFile').addEventListener('change', e => {
+    const item = shopEdit && S.findById(shopEdit.id), room = S.MAX_PHOTOS - (item?.photos?.length || 0);
+    const files = [...(e.target.files || [])].slice(0, Math.max(0, room));
+    e.target.value = '';
+    addPhotos(files);
+  });
+  // Al publicar un producto por primera vez, se marca como "Nuevo ingreso" (se puede apagar).
+  byId('eShopOn').addEventListener('change', e => {
+    const item = shopEdit && S.findById(shopEdit.id);
+    if (e.target.checked && item && !item.shop && !item.newUntil) { byId('eNew').checked = true; renderShopHints(); }
+  });
+  ['eDesc', 'eOffer', 'ePrice', 'ePriceArs', 'ePer'].forEach(id => byId(id).addEventListener('input', renderShopHints));
+  byId('eNew').addEventListener('change', renderShopHints);
+  byId('eCat').addEventListener('change', onCatChange);
+  byId('eSub').addEventListener('change', onSubChange);
+  byId('eCatEdit').onclick = () => openCategories({ parent: '' });
+  byId('catAddForm').addEventListener('submit', addCategory);
+  byId('catParent').addEventListener('change', () => renderCatParent());
+  byId('catList').addEventListener('click', onCatListClick);
+  byId('catList').addEventListener('submit', renameCategory);
+  byId('catDialog').addEventListener('close', onCatDialogClose);
+  byId('editDialog').addEventListener('close', () => { shopEdit = null; });
+}
+
 // Acciones masivas
 const BULK_FIELDS = { brand: 'Marca', type: 'Prenda / tipo', stockType: 'Tipo de stock', minStock: 'Stock mínimo', unitName: 'Unidad de stock', displayUnit: 'Se vende por docena o por unidad' };
 function openBulkEdit() {
   byId('bulkSub').textContent = `${inv.selected.size} productos seleccionados`;
-  const fields = { ...BULK_FIELDS, ...(S.pricesOn() && canManage() ? { price: 'Precio de venta', cost: 'Precio de costo', pricePer: 'Precio por unidad o por docena' } : {}) };
+  const fields = { ...BULK_FIELDS, ...(S.pricesOn() && canManage() ? { price: 'Precio de venta', cost: 'Precio de costo', pricePer: 'Precio por unidad o por docena' } : {}), ...(shopOn() ? { shop: 'Mostrar en la tienda', cat: 'Categoría de la tienda' } : {}) };
   const cur = byId('bulkField').value;
   byId('bulkField').innerHTML = Object.entries(fields).map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
   if (fields[cur]) byId('bulkField').value = cur;
@@ -1591,6 +1882,15 @@ function renderBulkValue() {
   }
   if (f === 'displayUnit') {
     byId('bulkValueWrap').innerHTML = `<label for="bulkValue">Se carga y se vende</label><select id="bulkValue" class="input"><option value="dozen">Por docena (cada lectura descuenta 12)</option><option value="unit">Por unidad (cada lectura descuenta 1)</option></select><p class="hint">No cambia el stock: 192 unidades siguen siendo 192 (= 16 docenas). Solo aplica a productos que se controlan en unidades.</p>`;
+    return;
+  }
+  if (f === 'shop') {
+    byId('bulkValueWrap').innerHTML = `<label for="bulkValue">En la tienda</label><select id="bulkValue" class="input"><option value="1">Mostrar</option><option value="0">Ocultar</option></select><p class="hint">No cambia las fotos ni los demás datos de la tienda.</p>`;
+    return;
+  }
+  if (f === 'cat') {
+    const opts = S.categories().map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>${S.subcategories(c.id).map(x => `<option value="${esc(x.id)}">${esc(c.name)} › ${esc(x.name)}</option>`).join('')}`).join('');
+    byId('bulkValueWrap').innerHTML = `<label for="bulkValue">Categoría</label><select id="bulkValue" class="input"><option value="">Sin categoría</option>${opts}</select>${opts ? '' : '<p class="hint">Todavía no hay categorías: creálas desde Editar producto → Tienda.</p>'}`;
     return;
   }
   if (f === 'pricePer') {
@@ -2999,6 +3299,12 @@ function renderAccount() {
       if (s.syncState === 'idle') { flashDone(b); toast('Datos sincronizados'); } else toast(s.lastError || 'No se pudo sincronizar.', 'error');
     };
     byId('accLogout').onclick = doLogout;
+    const planCard = document.createElement('div');
+    planCard.className = 'card';
+    planCard.style.marginTop = '18px';
+    planCard.id = 'planCard';
+    el.append(planCard);
+    renderPlanCard(planCard, st.session);
     const teamCard = document.createElement('div');
     teamCard.className = 'card';
     teamCard.style.marginTop = '18px';
@@ -3009,6 +3315,53 @@ function renderAccount() {
   }
   el.innerHTML = '';
   el.append(buildAuth());
+}
+
+// ---------- Plan de la cuenta ----------
+const DAY_MS = 86400000;
+const longDate = iso => new Date(iso).toLocaleDateString('es-AR', { day: 'numeric', month: 'long', year: 'numeric' });
+// Estado del plan: prueba gratis, vencimiento cercano o vencido. tone: '' | info | warn | danger
+function planStatus(acc) {
+  const now = Date.now(), days = iso => Math.max(0, Math.ceil((new Date(iso) - now) / DAY_MS)), plural = n => `${n} día${n === 1 ? '' : 's'}`;
+  if (acc.trial_until && new Date(acc.trial_until) > now) {
+    return { tone: 'info', text: `Prueba gratis de Tienda: te quedan ${plural(days(acc.trial_until))} (hasta el ${longDate(acc.trial_until)}). Después tu cuenta vuelve a ${planName(acc.plan_base)}, sin perder nada.` };
+  }
+  if (!acc.expires_at) return { tone: '', text: 'Sin vencimiento.' };
+  if (new Date(acc.expires_at) < now) return { tone: 'danger', text: `Tu plan ${planName(acc.plan_base)} venció el ${longDate(acc.expires_at)}. Mientras tanto la cuenta funciona como Stock: no se borró nada y vuelve todo al renovar.` };
+  const d = days(acc.expires_at);
+  if (d <= 7) return { tone: 'warn', text: `Tu plan ${planName(acc.plan_base)} vence en ${plural(d)} (el ${longDate(acc.expires_at)}). Renovalo para no perder las funciones.` };
+  return { tone: '', text: `Vigente hasta el ${longDate(acc.expires_at)}.` };
+}
+const planMsg = (s, text) => `Hola, soy ${s.fullName || s.username} (usuario "${s.username}"${s.business ? `, ${s.business}` : ''} en StockVoz). ${text}`;
+function renderPlanCard(card, s) {
+  const acc = s.account, emp = s.role === 'employee';
+  if (!acc) {
+    card.innerHTML = `<div class="card-head"><div class="card-title"><span class="card-icon">${icon('layers')}</span><div><h3>Tu plan</h3><p>Se muestra después de sincronizar</p></div></div></div>`;
+    return;
+  }
+  const cur = PLANS[acc.plan] || PLANS.stock, st = planStatus(acc);
+  const rows = Object.entries(PLANS).map(([k, p]) => {
+    const has = p.rank <= cur.rank, mine = k === acc.plan;
+    const want = !has && !emp ? `<a class="btn btn-sm btn-wa" href="${waLink(CONFIG.ADMIN_WHATSAPP, planMsg(s, `Quiero pasar al plan ${p.name}.`))}" target="_blank" rel="noopener noreferrer">${icon('whatsapp', 'sm')}Quiero este plan</a>` : '';
+    return `<div class="plan-row${mine ? ' is-current' : ''}${has ? '' : ' is-locked'}"><span class="card-icon">${icon(has ? p.icon : 'lock')}</span>
+      <div class="grow"><strong>${esc(p.name)}${mine ? ' <span class="badge badge-success">Activo</span>' : has ? ` <span class="badge">${icon('check', 'sm')}Incluido</span>` : ''}</strong><small>${esc(p.desc)}</small></div>${want}</div>`;
+  }).join('');
+  const renew = !emp && acc.expires_at && (st.tone === 'warn' || st.tone === 'danger')
+    ? `<a class="btn btn-wa" href="${waLink(CONFIG.ADMIN_WHATSAPP, planMsg(s, `Quiero renovar mi plan ${planName(acc.plan_base)}.`))}" target="_blank" rel="noopener noreferrer">${icon('whatsapp')}Renovar por WhatsApp</a>` : '';
+  card.innerHTML = `<div class="card-head"><div class="card-title"><span class="card-icon">${icon(cur.icon)}</span><div><h3>${emp ? 'Plan de la cuenta' : 'Tu plan'}: ${esc(cur.name)}</h3><p>${emp ? 'Lo maneja el dueño de la cuenta' : 'Cada plan incluye todo lo del anterior'}</p></div></div></div>
+    ${st.tone ? `<div class="notice ${st.tone}" style="margin-bottom:12px">${icon(st.tone === 'info' ? 'sparkles' : 'clock')}<span>${esc(st.text)}</span></div>` : `<p class="small muted" style="margin-bottom:12px">${esc(st.text)}</p>`}
+    <div class="plan-list">${rows}</div>${acc.plan === 'tienda' ? `<p class="small muted" style="margin-top:12px">${icon('image', 'sm')} Productos con fotos: <b>${fmt(acc.photo_used ?? S.photoItems())}</b> de <b>${fmt(acc.photo_limit ?? 20)}</b> (hasta 3 fotos cada uno).</p>` : ''}${renew ? `<div class="row" style="margin-top:12px">${renew}</div>` : ''}`;
+}
+// Aviso de vencimiento: como mucho una vez por día y solo al dueño.
+function warnPlanOnce() {
+  const acc = cloud.account();
+  if (!acc || !cloud.isOwner()) return;
+  const st = planStatus(acc);
+  if (st.tone !== 'warn' && st.tone !== 'danger') return;
+  const today = new Date().toDateString();
+  if (readJSON('stockvoz_plan_warn', '') === today) return;
+  writeJSON('stockvoz_plan_warn', today);
+  toast(st.text, 'warn');
 }
 
 // ---------- Equipo: empleados que comparten el inventario ----------
@@ -3097,7 +3450,7 @@ function renderAccountStatusOnly(st) {
 function buildAuth() {
   const wrap = document.createElement('div');
   wrap.className = 'card auth-card';
-  const adminMsg = u => `Hola, me registré en StockVoz con el usuario "${u.username}"${u.fullName ? ` (${u.fullName}${u.business ? ', ' + u.business : ''})` : ''}. ¿Me das de alta, por favor?`;
+  const adminMsg = u => `Hola, me registré en StockVoz con el usuario "${u.username}"${u.fullName ? ` (${u.fullName}${u.business ? ', ' + u.business : ''})` : ''}${u.plan ? `. Quiero el plan ${planName(u.plan)}` : ''}. ¿Me das de alta, por favor?`;
   if (pendingUser) {
     wrap.innerHTML = `<div class="pending"><span class="pending-icon">${icon('clock')}</span><h3>Cuenta pendiente de aprobación</h3>
       <p>El usuario <b>${esc(pendingUser.username)}</b> fue creado. El administrador tiene que darte de alta: avisale por WhatsApp para que sea más rápido.</p>
@@ -3122,6 +3475,12 @@ function buildAuth() {
         <div class="field span-2"><label>Usuario *</label><input class="input" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="30" placeholder="Ej.: tienda.centro"><p class="hint">3 a 30 caracteres: letras minúsculas, números, punto, guion o guion bajo.</p></div>
         ${pwd('password', 'Contraseña *', 'new-password')}
         ${pwd('password2', 'Repetir contraseña *', 'new-password')}
+        <fieldset class="field span-2 plan-pick"><legend>¿Qué plan querés? *</legend>
+          ${Object.entries(PLANS).map(([k, p]) => `<label class="plan-opt"><input type="radio" name="plan" value="${k}"><span class="plan-opt-box"><span class="card-icon">${icon(p.icon)}</span><span><strong>${esc(p.name)}</strong><small>${esc(p.desc)}</small></span></span></label>`).join('')}
+          <p class="hint">Cada plan incluye todo lo del anterior. El administrador lo confirma al aprobar tu cuenta.</p>
+        </fieldset>
+        <div class="notice info span-2">${icon('info')}<span>El administrador puede ver tu contraseña para ayudarte si te la olvidás. Usá una que no uses en otros sitios (mail, banco, redes).</span></div>
+        <label class="terms-line span-2"><input type="checkbox" name="terms"><span>Acepto los <a class="link" href="terminos.html" target="_blank" rel="noopener">términos y la política de privacidad</a></span></label>
       </div>
       <button class="btn btn-primary btn-lg" type="submit">${icon('send')}<span>Solicitar acceso</span></button>
     </form>`;
@@ -3151,10 +3510,11 @@ function buildAuth() {
   wrap.querySelector('[data-form="register"]').onsubmit = async e => {
     e.preventDefault();
     const f = new FormData(e.target), btn = e.target.querySelector('[type="submit"]');
-    const u = { fullName: txt(f.get('fullName')), business: txt(f.get('business')), phone: txt(f.get('phone')), username: txt(f.get('username')).toLowerCase(), password: String(f.get('password') || '') };
+    const u = { fullName: txt(f.get('fullName')), business: txt(f.get('business')), phone: txt(f.get('phone')), username: txt(f.get('username')).toLowerCase(), password: String(f.get('password') || ''), plan: String(f.get('plan') || '') };
     const err = !u.fullName ? 'Ingresá tu nombre.' : u.phone.replace(/\D/g, '').length < 8 ? 'Ingresá un WhatsApp válido.'
       : !/^[a-z0-9._-]{3,30}$/.test(u.username) ? 'El usuario debe tener de 3 a 30 caracteres: letras minúsculas, números, punto, guion o guion bajo.'
-      : u.password.length < 6 ? 'La contraseña debe tener al menos 6 caracteres.' : u.password !== f.get('password2') ? 'Las contraseñas no coinciden.' : '';
+      : u.password.length < 6 ? 'La contraseña debe tener al menos 6 caracteres.' : u.password !== f.get('password2') ? 'Las contraseñas no coinciden.'
+      : !PLANS[u.plan] ? 'Elegí el plan que querés.' : !f.get('terms') ? 'Para crear la cuenta tenés que aceptar los términos y la política de privacidad.' : '';
     if (err) { shake(btn); return toast(err, 'warn'); }
     busy(btn, true);
     try {
@@ -3472,6 +3832,7 @@ function bindEvents() {
   ['eUnits', 'eUnitName', 'eDisplay'].forEach(id => byId(id).addEventListener('input', renderEditUnits));
   byId('eDelete').onclick = deleteEditing;
   byId('eLabel').onclick = () => { byId('editDialog').close(); labelsFor([editingId]); };
+  initShopEdit();
   byId('eBarcodeCam').onclick = () => openCamera({ onCode: c => { byId('eBarcode').value = upper(c); } });
 
   // Etiquetas
@@ -3779,6 +4140,7 @@ function bindExtras() {
   // Precios y ventas (ajuste del negocio)
   byId('pricesOn').onchange = async e => {
     if (!ownerOnly('activar o desactivar los precios')) { e.target.checked = S.pricesOn(); return; }
+    if (!cloud.planAllows('precios')) { e.target.checked = false; toast('Los precios están en el plan Stock + Precios. Pedilo desde Cuenta.', 'warn'); return; }
     // Una venta sin confirmar no puede quedar a medias: apagando los precios se descarta (no se descontó nada).
     const n = cartPending().length;
     if (!e.target.checked && n) {
@@ -3873,6 +4235,7 @@ function init() {
   cloud.setHooks({
     conflict: askConflict,
     sessionLost: () => { toast('Tu sesión venció o tu cuenta fue deshabilitada. Ingresá de nuevo.', 'warn'); rerenderAuth(); },
+    account: () => { renderAll(); if (currentView === 'cuenta') renderAccount(); if (shopEdit && byId('editDialog').open) renderPhotos(); warnPlanOnce(); },
   });
   cloud.onStatus(st => { renderSync(st); if (currentView === 'datos') renderStorageInfo(); });
   renderSync();
@@ -3880,6 +4243,7 @@ function init() {
   byId('navCount').textContent = state.items.length;
   route();
   cloud.start();
+  setTimeout(warnPlanOnce, 1500);
   scheduleSalesBlue();
   registerServiceWorker();
   setInterval(() => { if (currentView === 'panel') renderPanel(); renderSync(); }, 60000);

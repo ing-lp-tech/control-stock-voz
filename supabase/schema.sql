@@ -74,6 +74,65 @@ alter table public.sv_config   enable row level security;
 revoke all on public.sv_users, public.sv_sessions, public.sv_data, public.sv_config from anon, authenticated;
 
 -- ---------------------------------------------------------------------
+-- 1b. Planes, tienda y caja fuerte de claves (v7). Seguro de re-ejecutar: no borra datos.
+-- ---------------------------------------------------------------------
+alter table public.sv_data add column if not exists extra jsonb not null default '{}'::jsonb;
+-- Respaldo: la primera vez que se ejecuta esta versión se guarda una copia completa de cuentas y datos.
+-- (Si algo sale mal, se puede restaurar desde estas tablas. Cuando todo funcione, se pueden borrar.)
+create table if not exists public.sv_bak_v7_users as table public.sv_users;
+create table if not exists public.sv_bak_v7_data  as table public.sv_data;
+alter table public.sv_bak_v7_users enable row level security;
+alter table public.sv_bak_v7_data  enable row level security;
+revoke all on public.sv_bak_v7_users, public.sv_bak_v7_data from anon, authenticated;
+
+alter table public.sv_users add column if not exists plan            text;        -- stock | precios | tienda
+alter table public.sv_users add column if not exists plan_requested  text;        -- el que pidió al registrarse
+alter table public.sv_users add column if not exists plan_expires_at timestamptz; -- null = sin vencimiento
+alter table public.sv_users add column if not exists trial_until     timestamptz; -- prueba gratis de la tienda
+alter table public.sv_users add column if not exists photo_limit     int not null default 20;
+alter table public.sv_users add column if not exists store_slug      text;        -- dirección: /t/<store_slug>
+alter table public.sv_users add column if not exists store_paused    boolean not null default false;
+alter table public.sv_users add column if not exists pass_vault      text;        -- copia cifrada de la clave (solo la abre el admin)
+alter table public.sv_users add column if not exists pass_vault_at   timestamptz;
+-- Cuentas que ya existían: las que usan precios quedan en "Stock + Precios"; el resto en "Stock".
+update public.sv_users u set plan = case when exists (
+    select 1 from public.sv_data d where d.user_id = u.id and d.extra->'settings'->>'prices' = 'true') then 'precios' else 'stock' end
+where u.plan is null;
+alter table public.sv_users alter column plan set default 'precios';
+alter table public.sv_users alter column plan set not null;
+do $$ begin
+  alter table public.sv_users add constraint sv_users_plan_chk check (plan in ('stock', 'precios', 'tienda'));
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.sv_users add constraint sv_users_photo_limit_chk check (photo_limit between 0 and 1000);
+exception when duplicate_object then null; end $$;
+create unique index if not exists sv_users_store_slug_idx on public.sv_users(store_slug) where store_slug is not null;
+
+-- Direcciones viejas de una tienda: siguen funcionando y llevan a la nueva.
+create table if not exists public.sv_store_aliases (
+  slug       text primary key,
+  user_id    uuid not null references public.sv_users(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+alter table public.sv_store_aliases enable row level security;
+revoke all on public.sv_store_aliases from anon, authenticated;
+
+-- Fotos de los productos de la tienda (v7.1). Van aparte del inventario para que sincronizar siga siendo liviano:
+-- cada foto llega ya comprimida desde el teléfono (WebP o JPEG, ~50 KB). item_id = id del producto en la app.
+create table if not exists public.sv_photos (
+  id         uuid primary key default gen_random_uuid(),
+  owner_id   uuid not null references public.sv_users(id) on delete cascade,
+  item_id    text not null,
+  mime       text not null check (mime in ('image/webp', 'image/jpeg')),
+  data       bytea not null,
+  bytes      int not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists sv_photos_owner_idx on public.sv_photos(owner_id, item_id);
+alter table public.sv_photos enable row level security;
+revoke all on public.sv_photos from anon, authenticated;
+
+-- ---------------------------------------------------------------------
 -- 2. Funciones internas (no expuestas a la API)
 -- ---------------------------------------------------------------------
 create or replace function public.sv_hash_token(p_token text) returns text
@@ -111,6 +170,39 @@ language sql stable security definer set search_path = public, extensions as $$
   select data_id from sv_ctx(p_token)
 $$;
 
+-- Plan que rige hoy: la prueba gratis da "tienda"; un plan vencido baja a "stock" (no se borra nada).
+create or replace function public.sv_plan_eff(p_plan text, p_expires timestamptz, p_trial timestamptz) returns text
+language sql stable set search_path = public, extensions as $$
+  select case when p_trial is not null and p_trial > now() then 'tienda'
+              when p_expires is not null and p_expires < now() then 'stock'
+              else coalesce(p_plan, 'stock') end
+$$;
+
+-- Máximo de empleados según el plan (se cambia desde admin.html).
+create or replace function public.sv_max_team(p_plan text) returns int
+language sql stable security definer set search_path = public, extensions as $$
+  select coalesce((select value::int from sv_config where key = 'max_team_' || p_plan),
+                  (select value::int from sv_config where key = 'max_team'), 10)
+$$;
+
+-- Plan y tienda de una cuenta (siempre la del dueño), para mostrar en la app.
+create or replace function public.sv_account(p_owner uuid) returns json
+language sql stable security definer set search_path = public, extensions as $$
+  select json_build_object(
+    'plan', sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until),
+    'plan_base', u.plan, 'expires_at', u.plan_expires_at, 'trial_until', u.trial_until,
+    'photo_limit', u.photo_limit, 'store_slug', u.store_slug, 'store_paused', u.store_paused,
+    'photo_used', (select count(distinct p.item_id) from sv_photos p where p.owner_id = u.id),
+    'max_team', sv_max_team(sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until)))
+  from sv_users u where u.id = p_owner
+$$;
+
+-- Guarda la copia cifrada de una clave si llegó una válida (la cifra el navegador con la llave pública del admin).
+create or replace function public.sv_vault_ok(p_vault text) returns boolean
+language sql immutable as $$
+  select p_vault is not null and length(p_vault) between 40 and 2000 and p_vault ~ '^[A-Za-z0-9+/=]+$'
+$$;
+
 -- Devuelve null si la sesión de admin es válida; si no, el código de error.
 create or replace function public.sv_admin_guard(p_token text, p_allow_default boolean default false) returns text
 language plpgsql stable security definer set search_path = public, extensions as $$
@@ -146,13 +238,17 @@ end $$;
 -- ---------------------------------------------------------------------
 -- 3. API pública: cuentas
 -- ---------------------------------------------------------------------
-create or replace function public.sv_register(p_username text, p_password text, p_full_name text default '', p_phone text default '', p_business text default '')
+drop function if exists public.sv_register(text, text, text, text, text);
+create or replace function public.sv_register(p_username text, p_password text, p_full_name text default '', p_phone text default '', p_business text default '',
+  p_plan text default 'precios', p_vault text default null)
 returns json language plpgsql security definer set search_path = public, extensions as $$
 declare
   v_user text := lower(trim(coalesce(p_username, '')));
   v_name text := left(trim(coalesce(p_full_name, '')), 80);
   v_phone text := left(regexp_replace(coalesce(p_phone, ''), '[^0-9+]', '', 'g'), 20);
   v_biz text := left(trim(coalesce(p_business, '')), 80);
+  v_plan text := case when p_plan in ('stock', 'precios', 'tienda') then p_plan else 'precios' end;
+  v_names json := '{"stock":"Stock","precios":"Stock + Precios","tienda":"Tienda"}';
 begin
   if v_user !~ '^[a-z0-9._-]{3,30}$' then return json_build_object('ok', false, 'error', 'invalid_username'); end if;
   if length(coalesce(p_password, '')) < 6 or length(p_password) > 72 then return json_build_object('ok', false, 'error', 'invalid_password'); end if;
@@ -161,16 +257,18 @@ begin
   end if;
   if exists (select 1 from sv_users where username = v_user) then return json_build_object('ok', false, 'error', 'username_taken'); end if;
 
-  insert into sv_users(username, password_hash, full_name, phone, business)
-  values (v_user, extensions.crypt(p_password, extensions.gen_salt('bf', 10)), v_name, v_phone, v_biz);
+  insert into sv_users(username, password_hash, full_name, phone, business, plan, plan_requested, pass_vault, pass_vault_at)
+  values (v_user, extensions.crypt(p_password, extensions.gen_salt('bf', 10)), v_name, v_phone, v_biz, v_plan, v_plan,
+          case when sv_vault_ok(p_vault) then p_vault end, case when sv_vault_ok(p_vault) then now() end);
 
-  perform sv_notify_admin(format('StockVoz: nueva solicitud de alta. Usuario: %s | Nombre: %s | Tel: %s | Negocio: %s. Aprobala en admin.html',
-    v_user, coalesce(nullif(v_name, ''), '-'), coalesce(nullif(v_phone, ''), '-'), coalesce(nullif(v_biz, ''), '-')));
+  perform sv_notify_admin(format('StockVoz: nueva solicitud de alta. Usuario: %s | Nombre: %s | Tel: %s | Negocio: %s | Plan: %s. Aprobala en admin.html',
+    v_user, coalesce(nullif(v_name, ''), '-'), coalesce(nullif(v_phone, ''), '-'), coalesce(nullif(v_biz, ''), '-'), v_names->>v_plan));
 
   return json_build_object('ok', true, 'status', 'pending', 'username', v_user);
 end $$;
 
-create or replace function public.sv_login(p_username text, p_password text)
+drop function if exists public.sv_login(text, text);
+create or replace function public.sv_login(p_username text, p_password text, p_vault text default null)
 returns json language plpgsql security definer set search_path = public, extensions as $$
 declare u sv_users; o sv_users; s json;
 begin
@@ -188,7 +286,9 @@ begin
   end if;
 
   update sv_users set failed_attempts = 0, locked_until = null,
-    last_login_at = case when status = 'approved' then now() else last_login_at end
+    last_login_at = case when status = 'approved' then now() else last_login_at end,
+    pass_vault    = case when sv_vault_ok(p_vault) then p_vault else pass_vault end,
+    pass_vault_at = case when sv_vault_ok(p_vault) then now() else pass_vault_at end
   where id = u.id;
 
   if u.status <> 'approved' then return json_build_object('ok', true, 'status', u.status); end if;
@@ -201,7 +301,8 @@ begin
   return json_build_object('ok', true, 'status', 'approved', 'token', s->>'token', 'expires_at', s->>'expires_at',
     'user', json_build_object('username', u.username, 'full_name', u.full_name, 'role', u.role,
       'business', coalesce(nullif(o.business, ''), nullif(u.business, ''), ''),
-      'owner', case when o.id is null then null else json_build_object('username', o.username, 'full_name', o.full_name) end));
+      'owner', case when o.id is null then null else json_build_object('username', o.username, 'full_name', o.full_name) end,
+      'account', sv_account(coalesce(u.owner_id, u.id))));
 end $$;
 
 create or replace function public.sv_logout(p_token text) returns json
@@ -215,6 +316,23 @@ $$;
 -- ---------------------------------------------------------------------
 -- Datos extra del negocio (clientes y proveedores, remitos). Seguro de re-ejecutar.
 alter table public.sv_data add column if not exists extra jsonb not null default '{}'::jsonb;
+
+-- Datos de la tienda que tiene cada producto (los edita solo el dueño desde la app v7.1 o más nueva).
+create or replace function public.sv_store_keys() returns text[]
+language sql immutable as $$ select array['desc', 'cat', 'shop', 'offer', 'photos', 'newUntil'] $$;
+
+-- Una app de antes de la v7.1 no conoce esos datos y los borraría al guardar: se conservan los que ya había.
+create or replace function public.sv_keep_store(p_existing jsonb, p_incoming jsonb) returns jsonb
+language sql immutable set search_path = public as $$
+  with prev as (
+    select x->>'sku' as sku, (select coalesce(jsonb_object_agg(key, value), '{}'::jsonb) from jsonb_each(x) where key = any(sv_store_keys())) as keep
+    from jsonb_array_elements(coalesce(p_existing, '[]'::jsonb)) x
+    where jsonb_typeof(x) = 'object' and coalesce(x->>'sku', '') <> ''
+  )
+  select coalesce(jsonb_agg(case when jsonb_typeof(i) = 'object' then coalesce(o.keep, '{}'::jsonb) || i else i end), '[]'::jsonb)
+  from jsonb_array_elements(coalesce(p_incoming, '[]'::jsonb)) i
+  left join (select distinct on (sku) sku, keep from prev) o on o.sku = i->>'sku'
+$$;
 
 -- ---- Ayudas internas para empleados: el servidor decide qué ven y calcula el stock ----
 -- Movimientos que llegan y todavía no están guardados (se ignoran los "resumidos").
@@ -243,23 +361,24 @@ $$;
 -- Así nadie puede cambiar cantidades sin dejar un movimiento registrado con su nombre.
 create or replace function public.sv_emp_items(p_existing jsonb, p_incoming jsonb, p_new jsonb) returns jsonb
 language plpgsql immutable set search_path = public as $$
-declare v_map jsonb := '{}'::jsonb; it jsonb; e jsonb; v_sku text; v_units numeric;
+declare v_map jsonb := '{}'::jsonb; it jsonb; e jsonb; v_sku text; v_units numeric; v_store text[] := sv_store_keys();
 begin
   for it in select value from jsonb_array_elements(coalesce(p_existing, '[]'::jsonb)) loop
     if coalesce(it->>'sku', '') <> '' then v_map := v_map || jsonb_build_object(it->>'sku', it); end if;
   end loop;
-  -- Datos del producto (marca, prenda, etiquetas…) pueden venir del empleado; el stock y los precios no
-  -- (los precios de venta y de costo los pone solo el dueño: se conservan los guardados).
+  -- Datos del producto (marca, prenda, etiquetas…) pueden venir del empleado; el stock, los precios y lo de la
+  -- tienda (fotos, descripción, categoría, oferta) no: los pone solo el dueño y se conservan los guardados.
   for it in select value from jsonb_array_elements(coalesce(p_incoming, '[]'::jsonb)) loop
     v_sku := it->>'sku';
     if coalesce(v_sku, '') = '' then continue; end if;
     if v_map ? v_sku then
       v_map := jsonb_set(v_map, array[v_sku],
-        (it - 'units' - 'price' - 'cost' - 'pricePer' - 'priceManual' - 'priceArs')
-        || (select coalesce(jsonb_object_agg(key, value), '{}'::jsonb) from jsonb_each(v_map->v_sku) where key in ('price', 'cost', 'pricePer', 'priceManual', 'priceArs'))
+        (it - 'units' - 'price' - 'cost' - 'pricePer' - 'priceManual' - 'priceArs' - v_store)
+        || (select coalesce(jsonb_object_agg(key, value), '{}'::jsonb) from jsonb_each(v_map->v_sku)
+            where key in ('price', 'cost', 'pricePer', 'priceManual', 'priceArs') or key = any(v_store))
         || jsonb_build_object('units', coalesce(v_map->v_sku->'units', '0'::jsonb)));
     elsif exists (select 1 from jsonb_array_elements(p_new) x where x->>'sku' = v_sku) then
-      v_map := v_map || jsonb_build_object(v_sku, (it - 'price' - 'cost' - 'pricePer' - 'priceManual' - 'priceArs') || jsonb_build_object('units', 0));   -- producto nuevo
+      v_map := v_map || jsonb_build_object(v_sku, (it - 'price' - 'cost' - 'pricePer' - 'priceManual' - 'priceArs' - v_store) || jsonb_build_object('units', 0));   -- producto nuevo
     end if;
   end loop;
   for e in select value from jsonb_array_elements(coalesce(p_new, '[]'::jsonb)) loop
@@ -300,13 +419,14 @@ begin
   select c.user_id, c.data_id, c.role into v_uid, v_data, v_role from sv_ctx(p_token) c;
   if v_data is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
   select * into d from sv_data where user_id = v_data;
-  if d.user_id is null then return json_build_object('ok', true, 'rev', 0, 'items', '[]'::json, 'history', '[]'::json, 'extra', '{}'::json); end if;
-  if d.rev = p_known_rev then return json_build_object('ok', true, 'rev', d.rev, 'unchanged', true); end if;
+  -- 'account': plan y tienda vigentes, para que un cambio hecho por el admin se vea sin volver a iniciar sesión.
+  if d.user_id is null then return json_build_object('ok', true, 'rev', 0, 'items', '[]'::json, 'history', '[]'::json, 'extra', '{}'::json, 'account', sv_account(v_data)); end if;
+  if d.rev = p_known_rev then return json_build_object('ok', true, 'rev', d.rev, 'unchanged', true, 'account', sv_account(v_data)); end if;
   if v_role <> 'employee' then
-    return json_build_object('ok', true, 'rev', d.rev, 'items', d.items, 'history', d.history, 'extra', d.extra, 'updated_at', d.updated_at);
+    return json_build_object('ok', true, 'rev', d.rev, 'items', d.items, 'history', d.history, 'extra', d.extra, 'updated_at', d.updated_at, 'account', sv_account(v_data));
   end if;
   select username into v_user from sv_users where id = v_uid;
-  return json_build_object('ok', true, 'rev', d.rev, 'updated_at', d.updated_at, 'role', 'employee',
+  return json_build_object('ok', true, 'rev', d.rev, 'updated_at', d.updated_at, 'role', 'employee', 'account', sv_account(v_data),
     'items', (select coalesce(jsonb_agg(i - 'cost'), '[]'::jsonb) from jsonb_array_elements(coalesce(d.items, '[]'::jsonb)) i),
     'history', (select coalesce(jsonb_agg(
         case when e->>'by' = v_user and (e->>'at')::timestamptz > now() - interval '1 day' then e
@@ -320,8 +440,10 @@ end $$;
 
 -- Guarda solo si nadie más guardó desde p_base_rev (evita pisar cambios de otro dispositivo).
 -- Dueño: guarda todo tal cual. Empleado: el servidor agrega sus movimientos y recalcula el stock.
+-- p_v: versión de datos de la app (2 = conoce los datos de la tienda). Las apps viejas no la mandan.
 drop function if exists public.sv_push(text, jsonb, jsonb, int);
-create or replace function public.sv_push(p_token text, p_items jsonb, p_history jsonb, p_base_rev int, p_extra jsonb default null)
+drop function if exists public.sv_push(text, jsonb, jsonb, int, jsonb);
+create or replace function public.sv_push(p_token text, p_items jsonb, p_history jsonb, p_base_rev int, p_extra jsonb default null, p_v int default 0)
 returns json language plpgsql security definer set search_path = public, extensions as $$
 declare v_uid uuid; v_data uuid; v_role text; v_user text; d sv_data; v_rev int; v_new jsonb;
   v_items jsonb := p_items; v_history jsonb := p_history; v_extra jsonb := p_extra;
@@ -348,6 +470,8 @@ begin
       'contacts', sv_union_by_id(d.extra->'contacts', p_extra->'contacts'),
       'remitos', sv_union_by_id(d.extra->'remitos', p_extra->'remitos', v_user),
       'remitoSeq', greatest(coalesce((d.extra->>'remitoSeq')::int, 0), coalesce((p_extra->>'remitoSeq')::int, 0)));
+  elsif coalesce(p_v, 0) < 2 and d.user_id is not null then
+    v_items := sv_keep_store(d.items, p_items);   -- app vieja: no se pierden fotos, descripciones ni categorías
   end if;
 
   insert into sv_data as t (user_id, items, history, extra, rev, updated_at)
@@ -359,6 +483,15 @@ begin
 
   if v_rev is null then
     return json_build_object('ok', false, 'error', 'conflict', 'rev', (select rev from sv_data where user_id = v_data));
+  end if;
+  -- Fotos que ya no usa ningún producto (se borró el producto): se eliminan. Las subidas en el último día se respetan
+  -- (el producto que las usa puede no haberse guardado todavía). Solo con apps que conocen las fotos.
+  if coalesce(p_v, 0) >= 2 then
+    delete from sv_photos p
+    where p.owner_id = v_data and p.created_at < now() - interval '1 day'
+      and not exists (
+        select 1 from jsonb_array_elements(v_items) i
+        where jsonb_typeof(i) = 'object' and jsonb_typeof(i->'photos') = 'array' and (i->'photos') ? p.id::text);
   end if;
   return json_build_object('ok', true, 'rev', v_rev);
 end $$;
@@ -374,13 +507,14 @@ begin
   if v_uid is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
   if v_role <> 'owner' then return json_build_object('ok', false, 'error', 'owner_only'); end if;
   return json_build_object('ok', true,
-    'max', coalesce((select value::int from sv_config where key = 'max_team'), 10),
+    'max', (select sv_max_team(sv_plan_eff(plan, plan_expires_at, trial_until)) from sv_users where id = v_uid),
     'members', coalesce((select json_agg(json_build_object('id', id, 'username', username, 'full_name', full_name, 'status', status,
         'created_at', created_at, 'last_login_at', last_login_at) order by created_at)
       from sv_users where owner_id = v_uid), '[]'::json));
 end $$;
 
-create or replace function public.sv_team_add(p_token text, p_username text, p_password text, p_full_name text default '')
+drop function if exists public.sv_team_add(text, text, text, text);
+create or replace function public.sv_team_add(p_token text, p_username text, p_password text, p_full_name text default '', p_vault text default null)
 returns json language plpgsql security definer set search_path = public, extensions as $$
 declare v_uid uuid; v_role text; v_user text := lower(trim(coalesce(p_username, ''))); v_max int; v_biz text;
 begin
@@ -389,18 +523,19 @@ begin
   if v_role <> 'owner' then return json_build_object('ok', false, 'error', 'owner_only'); end if;
   if v_user !~ '^[a-z0-9._-]{3,30}$' then return json_build_object('ok', false, 'error', 'invalid_username'); end if;
   if length(coalesce(p_password, '')) < 6 or length(p_password) > 72 then return json_build_object('ok', false, 'error', 'invalid_password'); end if;
-  v_max := coalesce((select value::int from sv_config where key = 'max_team'), 10);
+  v_max := (select sv_max_team(sv_plan_eff(plan, plan_expires_at, trial_until)) from sv_users where id = v_uid);
   if (select count(*) from sv_users where owner_id = v_uid) >= v_max then return json_build_object('ok', false, 'error', 'team_full', 'max', v_max); end if;
   if exists (select 1 from sv_users where username = v_user) then return json_build_object('ok', false, 'error', 'username_taken'); end if;
   select business into v_biz from sv_users where id = v_uid;
-  insert into sv_users(username, password_hash, full_name, business, status, approved_at, owner_id, role)
+  insert into sv_users(username, password_hash, full_name, business, status, approved_at, owner_id, role, pass_vault, pass_vault_at)
   values (v_user, extensions.crypt(p_password, extensions.gen_salt('bf', 10)), left(trim(coalesce(p_full_name, '')), 80), coalesce(v_biz, ''),
-          'approved', now(), v_uid, 'employee');
+          'approved', now(), v_uid, 'employee', case when sv_vault_ok(p_vault) then p_vault end, case when sv_vault_ok(p_vault) then now() end);
   return json_build_object('ok', true, 'username', v_user);
 end $$;
 
 -- p_status: 'approved' | 'disabled' | null (sin cambio) · p_password: null = sin cambio
-create or replace function public.sv_team_update(p_token text, p_id uuid, p_status text default null, p_password text default null)
+drop function if exists public.sv_team_update(text, uuid, text, text);
+create or replace function public.sv_team_update(p_token text, p_id uuid, p_status text default null, p_password text default null, p_vault text default null)
 returns json language plpgsql security definer set search_path = public, extensions as $$
 declare v_uid uuid; v_role text;
 begin
@@ -415,7 +550,9 @@ begin
   end if;
   if p_password is not null then
     if length(p_password) < 6 or length(p_password) > 72 then return json_build_object('ok', false, 'error', 'invalid_password'); end if;
-    update sv_users set password_hash = extensions.crypt(p_password, extensions.gen_salt('bf', 10)), failed_attempts = 0, locked_until = null where id = p_id;
+    update sv_users set password_hash = extensions.crypt(p_password, extensions.gen_salt('bf', 10)), failed_attempts = 0, locked_until = null,
+      pass_vault = case when sv_vault_ok(p_vault) then p_vault end, pass_vault_at = case when sv_vault_ok(p_vault) then now() end
+    where id = p_id;
     delete from sv_sessions where user_id = p_id;
   end if;
   return json_build_object('ok', true);
@@ -431,6 +568,64 @@ begin
   delete from sv_users where id = p_id and owner_id = v_uid;
   get diagnostics v_count = row_count;
   return json_build_object('ok', true, 'count', v_count);
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 4c. API pública: fotos de los productos (plan Tienda). Las sube y las borra solo el dueño.
+-- ---------------------------------------------------------------------
+-- p_data: la imagen en base64, ya comprimida en el teléfono. Máximo 3 fotos por producto y
+-- "photo_limit" productos con fotos por cuenta (lo fija el admin; 20 por defecto).
+create or replace function public.sv_photo_add(p_token text, p_item text, p_mime text, p_data text)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_data uuid; v_role text; u sv_users; v_bin bytea; v_id uuid; v_has int;
+begin
+  select c.data_id, c.role into v_data, v_role from sv_ctx(p_token) c;
+  if v_data is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
+  if v_role <> 'owner' then return json_build_object('ok', false, 'error', 'owner_only'); end if;
+  select * into u from sv_users where id = v_data;
+  if sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until) <> 'tienda' then return json_build_object('ok', false, 'error', 'plan_tienda'); end if;
+  if coalesce(p_item, '') !~ '^[A-Za-z0-9-]{1,64}$' then return json_build_object('ok', false, 'error', 'invalid_payload'); end if;
+  if p_mime not in ('image/webp', 'image/jpeg') or length(coalesce(p_data, '')) > 220000 then
+    return json_build_object('ok', false, 'error', 'invalid_photo');
+  end if;
+  begin v_bin := decode(p_data, 'base64'); exception when others then return json_build_object('ok', false, 'error', 'invalid_photo'); end;
+  -- Tiene que ser de verdad una imagen WebP o JPEG (se miran los primeros bytes del archivo).
+  if v_bin is null or length(v_bin) < 100 or length(v_bin) > 160000
+     or (p_mime = 'image/jpeg' and substring(v_bin from 1 for 3) <> decode('ffd8ff', 'hex'))
+     or (p_mime = 'image/webp' and (substring(v_bin from 1 for 4) <> decode('52494646', 'hex') or substring(v_bin from 9 for 4) <> decode('57454250', 'hex'))) then
+    return json_build_object('ok', false, 'error', 'invalid_photo');
+  end if;
+  select count(*) into v_has from sv_photos where owner_id = v_data and item_id = p_item;
+  if v_has >= 3 then return json_build_object('ok', false, 'error', 'photo_max'); end if;
+  if v_has = 0 and (select count(distinct item_id) from sv_photos where owner_id = v_data) >= u.photo_limit then
+    return json_build_object('ok', false, 'error', 'photo_quota', 'limit', u.photo_limit);
+  end if;
+  insert into sv_photos(owner_id, item_id, mime, data, bytes) values (v_data, p_item, p_mime, v_bin, length(v_bin)) returning id into v_id;
+  return json_build_object('ok', true, 'id', v_id, 'account', sv_account(v_data));
+end $$;
+
+-- Fotos de la cuenta por id (hasta 24 por llamada). Las ve todo el equipo.
+create or replace function public.sv_photos_get(p_token text, p_ids jsonb)
+returns json language plpgsql stable security definer set search_path = public, extensions as $$
+declare v_data uuid;
+begin
+  select c.data_id into v_data from sv_ctx(p_token) c;
+  if v_data is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
+  if jsonb_typeof(p_ids) is distinct from 'array' or jsonb_array_length(p_ids) > 24 then return json_build_object('ok', false, 'error', 'invalid_payload'); end if;
+  return json_build_object('ok', true, 'photos', coalesce((
+    select json_agg(json_build_object('id', p.id, 'mime', p.mime, 'data', translate(encode(p.data, 'base64'), chr(10), '')))
+    from sv_photos p where p.owner_id = v_data and p.id::text in (select jsonb_array_elements_text(p_ids))), '[]'::json));
+end $$;
+
+create or replace function public.sv_photo_del(p_token text, p_id uuid)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_data uuid; v_role text;
+begin
+  select c.data_id, c.role into v_data, v_role from sv_ctx(p_token) c;
+  if v_data is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
+  if v_role <> 'owner' then return json_build_object('ok', false, 'error', 'owner_only'); end if;
+  delete from sv_photos where id = p_id and owner_id = v_data;
+  return json_build_object('ok', true, 'account', sv_account(v_data));
 end $$;
 
 -- ---------------------------------------------------------------------
@@ -474,16 +669,156 @@ begin
     'users', coalesce((
       select json_agg(row_to_json(t) order by t.status = 'pending' desc, t.created_at desc) from (
         select u.id, u.username, u.full_name, u.phone, u.business, u.status, u.created_at, u.approved_at, u.last_login_at,
-               u.role, o.username as owner_username, (select count(*) from sv_users e where e.owner_id = u.id) as team,
+               u.role, o.username as owner_username, u.owner_id, o.phone as owner_phone, o.full_name as owner_full_name,
+               (select count(*) from sv_users e where e.owner_id = u.id) as team,
+               u.plan, u.plan_requested, u.plan_expires_at, u.trial_until, u.photo_limit, u.store_slug, u.store_paused,
+               case when o.id is null then sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until)
+                    else sv_plan_eff(o.plan, o.plan_expires_at, o.trial_until) end as plan_eff,
+               u.pass_vault is not null as has_vault, u.pass_vault_at,
+               (select count(distinct p.item_id) from sv_photos p where p.owner_id = u.id) as photo_items,
+               coalesce((select sum(p.bytes) from sv_photos p where p.owner_id = u.id), 0) as photo_bytes,
                coalesce(jsonb_array_length(d.items), 0) as items, d.updated_at as data_updated_at,
                coalesce(pg_column_size(d.items) + pg_column_size(d.history), 0) as bytes
         from sv_users u left join sv_data d on d.user_id = u.id left join sv_users o on o.id = u.owner_id
       ) t), '[]'::json),
     'db_bytes', pg_database_size(current_database()),
     'data_bytes', coalesce((select sum(pg_column_size(items) + pg_column_size(history) + pg_column_size(extra)) from sv_data), 0),
+    'photo_bytes', coalesce((select sum(bytes) from sv_photos), 0),
     'notify_phone', coalesce((select value from sv_config where key = 'notify_phone'), ''),
-    'notify_ready', coalesce((select value from sv_config where key = 'notify_apikey'), '') <> ''
+    'notify_ready', coalesce((select value from sv_config where key = 'notify_apikey'), '') <> '',
+    'vault_ready', exists (select 1 from sv_config where key = 'vault_pub'),
+    'limits', json_build_object('stock', sv_max_team('stock'), 'precios', sv_max_team('precios'), 'tienda', sv_max_team('tienda'))
   );
+end $$;
+
+-- Plan, vencimiento, prueba gratis y tienda de una cuenta (dueño). p_patch solo trae lo que cambia:
+-- { plan, expires_at ('' = sin vencimiento), trial_days (0 = quitar), photo_limit, store_slug ('' = quitar), store_paused }
+create or replace function public.sv_admin_update_account(p_token text, p_id uuid, p_patch jsonb)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_err text := sv_admin_guard(p_token); u sv_users; v_slug text; v_n int;
+  v_reserved text[] := array['admin','api','app','t','tienda','tiendas','login','ingresar','registro','cuenta','css','js','icons','assets',
+                             'static','www','stockvoz','soporte','ayuda','terminos','privacidad','demo','nuevo','nueva'];
+begin
+  if v_err is not null then return json_build_object('ok', false, 'error', v_err); end if;
+  select * into u from sv_users where id = p_id;
+  if u.id is null then return json_build_object('ok', false, 'error', 'not_found'); end if;
+  if u.owner_id is not null then return json_build_object('ok', false, 'error', 'employee_plan'); end if;
+  if jsonb_typeof(p_patch) <> 'object' then return json_build_object('ok', false, 'error', 'invalid_payload'); end if;
+
+  if p_patch ? 'plan' then
+    if coalesce(p_patch->>'plan', '') not in ('stock', 'precios', 'tienda') then return json_build_object('ok', false, 'error', 'invalid_plan'); end if;
+    update sv_users set plan = p_patch->>'plan' where id = p_id;
+  end if;
+  if p_patch ? 'expires_at' then
+    update sv_users set plan_expires_at = nullif(p_patch->>'expires_at', '')::timestamptz where id = p_id;
+  end if;
+  if p_patch ? 'trial_days' then
+    v_n := coalesce((p_patch->>'trial_days')::int, 0);
+    update sv_users set trial_until = case when v_n > 0 then now() + make_interval(days => least(v_n, 90)) end where id = p_id;
+  end if;
+  if p_patch ? 'photo_limit' then
+    v_n := (p_patch->>'photo_limit')::int;
+    if v_n is null or v_n < 0 or v_n > 1000 then return json_build_object('ok', false, 'error', 'invalid_limit'); end if;
+    update sv_users set photo_limit = v_n where id = p_id;
+  end if;
+  if p_patch ? 'store_paused' then
+    update sv_users set store_paused = coalesce((p_patch->>'store_paused')::boolean, false) where id = p_id;
+  end if;
+  if p_patch ? 'store_slug' then
+    v_slug := lower(trim(coalesce(p_patch->>'store_slug', '')));
+    if v_slug = '' then
+      update sv_users set store_slug = null where id = p_id;
+    elsif v_slug !~ '^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$' or v_slug ~ '--' or v_slug = any(v_reserved) then
+      return json_build_object('ok', false, 'error', 'invalid_slug');
+    elsif exists (select 1 from sv_users where store_slug = v_slug and id <> p_id)
+       or exists (select 1 from sv_store_aliases where slug = v_slug and user_id <> p_id) then
+      return json_build_object('ok', false, 'error', 'slug_taken');
+    elsif u.store_slug is distinct from v_slug then
+      -- La dirección anterior queda como alias: los links ya compartidos siguen funcionando.
+      if u.store_slug is not null then
+        insert into sv_store_aliases(slug, user_id) values (u.store_slug, p_id) on conflict (slug) do update set user_id = excluded.user_id;
+      end if;
+      delete from sv_store_aliases where slug = v_slug;
+      update sv_users set store_slug = v_slug where id = p_id;
+    end if;
+  end if;
+  return json_build_object('ok', true, 'account', sv_account(p_id));
+end $$;
+
+-- Cambia el nombre de usuario de cualquier cuenta (dueño o empleado). Las sesiones abiertas siguen valiendo.
+create or replace function public.sv_admin_set_username(p_token text, p_id uuid, p_username text)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_err text := sv_admin_guard(p_token); v_user text := lower(trim(coalesce(p_username, '')));
+begin
+  if v_err is not null then return json_build_object('ok', false, 'error', v_err); end if;
+  if v_user !~ '^[a-z0-9._-]{3,30}$' then return json_build_object('ok', false, 'error', 'invalid_username'); end if;
+  if exists (select 1 from sv_users where username = v_user and id <> p_id) then return json_build_object('ok', false, 'error', 'username_taken'); end if;
+  update sv_users set username = v_user where id = p_id;
+  if not found then return json_build_object('ok', false, 'error', 'not_found'); end if;
+  return json_build_object('ok', true, 'username', v_user);
+end $$;
+
+-- Máximo de empleados de cada plan.
+create or replace function public.sv_admin_set_limits(p_token text, p_stock int, p_precios int, p_tienda int)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_err text := sv_admin_guard(p_token);
+begin
+  if v_err is not null then return json_build_object('ok', false, 'error', v_err); end if;
+  if least(p_stock, p_precios, p_tienda) < 0 or greatest(p_stock, p_precios, p_tienda) > 100 then
+    return json_build_object('ok', false, 'error', 'invalid_limit');
+  end if;
+  insert into sv_config values ('max_team_stock', p_stock::text), ('max_team_precios', p_precios::text), ('max_team_tienda', p_tienda::text)
+  on conflict (key) do update set value = excluded.value;
+  return json_build_object('ok', true);
+end $$;
+
+-- ---- Caja fuerte de claves ----
+-- El navegador del admin crea un par de llaves. La pública queda acá para que la app cifre cada clave al
+-- registrarse, ingresar o cambiarla. La privada se guarda cifrada con la clave de admin: ni la base de datos
+-- sola ni nadie sin la clave de admin puede leer las contraseñas.
+create or replace function public.sv_vault_pub()
+returns json language sql stable security definer set search_path = public, extensions as $$
+  select json_build_object('ok', true, 'pub', (select value from sv_config where key = 'vault_pub'))
+$$;
+
+create or replace function public.sv_admin_vault_get(p_token text)
+returns json language plpgsql stable security definer set search_path = public, extensions as $$
+declare v_err text := sv_admin_guard(p_token);
+begin
+  if v_err is not null then return json_build_object('ok', false, 'error', v_err); end if;
+  return json_build_object('ok', true,
+    'pub',  (select value from sv_config where key = 'vault_pub'),
+    'priv', (select value from sv_config where key = 'vault_priv'),
+    'salt', (select value from sv_config where key = 'vault_salt'));
+end $$;
+
+-- Crea la caja fuerte, o vuelve a cifrar la llave privada cuando cambia la clave de admin (misma llave pública).
+-- p_reset = true crea una caja nueva y descarta las copias anteriores (se vuelven a guardar al ingresar cada usuario).
+create or replace function public.sv_admin_vault_save(p_token text, p_pub text, p_priv text, p_salt text, p_reset boolean default false)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_err text := sv_admin_guard(p_token); v_old text;
+begin
+  if v_err is not null then return json_build_object('ok', false, 'error', v_err); end if;
+  if length(coalesce(p_pub, '')) not between 100 and 4000 or length(coalesce(p_priv, '')) not between 100 and 8000
+     or length(coalesce(p_salt, '')) not between 8 and 200 then
+    return json_build_object('ok', false, 'error', 'invalid_payload');
+  end if;
+  select value into v_old from sv_config where key = 'vault_pub';
+  if v_old is not null and v_old <> p_pub and not p_reset then return json_build_object('ok', false, 'error', 'vault_exists'); end if;
+  if v_old is not null and v_old <> p_pub then update sv_users set pass_vault = null, pass_vault_at = null where pass_vault is not null; end if;
+  insert into sv_config values ('vault_pub', p_pub), ('vault_priv', p_priv), ('vault_salt', p_salt)
+  on conflict (key) do update set value = excluded.value;
+  return json_build_object('ok', true);
+end $$;
+
+create or replace function public.sv_admin_reveal(p_token text, p_id uuid)
+returns json language plpgsql stable security definer set search_path = public, extensions as $$
+declare v_err text := sv_admin_guard(p_token); u sv_users;
+begin
+  if v_err is not null then return json_build_object('ok', false, 'error', v_err); end if;
+  select * into u from sv_users where id = p_id;
+  if u.id is null then return json_build_object('ok', false, 'error', 'not_found'); end if;
+  return json_build_object('ok', true, 'vault', u.pass_vault, 'at', u.pass_vault_at);
 end $$;
 
 create or replace function public.sv_admin_set_status(p_token text, p_ids jsonb, p_status text)
@@ -513,13 +848,16 @@ begin
   return json_build_object('ok', true, 'count', v_count);
 end $$;
 
-create or replace function public.sv_admin_reset_password(p_token text, p_id uuid, p_password text)
+drop function if exists public.sv_admin_reset_password(text, uuid, text);
+create or replace function public.sv_admin_reset_password(p_token text, p_id uuid, p_password text, p_vault text default null)
 returns json language plpgsql security definer set search_path = public, extensions as $$
 declare v_err text := sv_admin_guard(p_token);
 begin
   if v_err is not null then return json_build_object('ok', false, 'error', v_err); end if;
   if length(coalesce(p_password, '')) < 6 or length(p_password) > 72 then return json_build_object('ok', false, 'error', 'invalid_password'); end if;
-  update sv_users set password_hash = extensions.crypt(p_password, extensions.gen_salt('bf', 10)), failed_attempts = 0, locked_until = null where id = p_id;
+  update sv_users set password_hash = extensions.crypt(p_password, extensions.gen_salt('bf', 10)), failed_attempts = 0, locked_until = null,
+    pass_vault = case when sv_vault_ok(p_vault) then p_vault end, pass_vault_at = case when sv_vault_ok(p_vault) then now() end
+  where id = p_id;
   delete from sv_sessions where user_id = p_id;
   return json_build_object('ok', true);
 end $$;
@@ -573,6 +911,9 @@ insert into public.sv_config(key, value) values ('admin_must_change', 'true') on
 insert into public.sv_config(key, value) values ('notify_phone', '5491162021005') on conflict (key) do nothing;
 -- Máximo de empleados por cuenta (se puede cambiar: update public.sv_config set value = '20' where key = 'max_team';)
 insert into public.sv_config(key, value) values ('max_team', '10') on conflict (key) do nothing;
+-- Máximo de empleados por plan (arranca igual que el general; se cambia desde admin.html).
+insert into public.sv_config(key, value) select k, coalesce((select value from public.sv_config where key = 'max_team'), '10')
+from unnest(array['max_team_stock', 'max_team_precios', 'max_team_tienda']) k on conflict (key) do nothing;
 
 -- ---------------------------------------------------------------------
 -- 7. Permisos: solo las funciones públicas quedan accesibles
@@ -587,21 +928,37 @@ revoke all on function public.sv_emp_items(jsonb, jsonb, jsonb) from public, ano
 revoke all on function public.sv_union_by_id(jsonb, jsonb, text) from public, anon, authenticated;
 revoke all on function public.sv_admin_guard(text, boolean) from public, anon, authenticated;
 revoke all on function public.sv_notify_admin(text) from public, anon, authenticated;
+revoke all on function public.sv_plan_eff(text, timestamptz, timestamptz) from public, anon, authenticated;
+revoke all on function public.sv_max_team(text) from public, anon, authenticated;
+revoke all on function public.sv_account(uuid) from public, anon, authenticated;
+revoke all on function public.sv_vault_ok(text) from public, anon, authenticated;
+revoke all on function public.sv_store_keys() from public, anon, authenticated;
+revoke all on function public.sv_keep_store(jsonb, jsonb) from public, anon, authenticated;
 
-grant execute on function public.sv_register(text, text, text, text, text) to anon, authenticated;
-grant execute on function public.sv_login(text, text) to anon, authenticated;
+grant execute on function public.sv_register(text, text, text, text, text, text, text) to anon, authenticated;
+grant execute on function public.sv_login(text, text, text) to anon, authenticated;
+grant execute on function public.sv_vault_pub() to anon, authenticated;
 grant execute on function public.sv_logout(text) to anon, authenticated;
 grant execute on function public.sv_pull(text, int) to anon, authenticated;
-grant execute on function public.sv_push(text, jsonb, jsonb, int, jsonb) to anon, authenticated;
+grant execute on function public.sv_push(text, jsonb, jsonb, int, jsonb, int) to anon, authenticated;
+grant execute on function public.sv_photo_add(text, text, text, text) to anon, authenticated;
+grant execute on function public.sv_photos_get(text, jsonb) to anon, authenticated;
+grant execute on function public.sv_photo_del(text, uuid) to anon, authenticated;
 grant execute on function public.sv_team_list(text) to anon, authenticated;
-grant execute on function public.sv_team_add(text, text, text, text) to anon, authenticated;
-grant execute on function public.sv_team_update(text, uuid, text, text) to anon, authenticated;
+grant execute on function public.sv_team_add(text, text, text, text, text) to anon, authenticated;
+grant execute on function public.sv_team_update(text, uuid, text, text, text) to anon, authenticated;
 grant execute on function public.sv_team_remove(text, uuid) to anon, authenticated;
 grant execute on function public.sv_admin_login(text) to anon, authenticated;
 grant execute on function public.sv_admin_overview(text) to anon, authenticated;
 grant execute on function public.sv_admin_set_status(text, jsonb, text) to anon, authenticated;
 grant execute on function public.sv_admin_delete_users(text, jsonb) to anon, authenticated;
-grant execute on function public.sv_admin_reset_password(text, uuid, text) to anon, authenticated;
+grant execute on function public.sv_admin_reset_password(text, uuid, text, text) to anon, authenticated;
+grant execute on function public.sv_admin_update_account(text, uuid, jsonb) to anon, authenticated;
+grant execute on function public.sv_admin_set_username(text, uuid, text) to anon, authenticated;
+grant execute on function public.sv_admin_set_limits(text, int, int, int) to anon, authenticated;
+grant execute on function public.sv_admin_vault_get(text) to anon, authenticated;
+grant execute on function public.sv_admin_vault_save(text, text, text, text, boolean) to anon, authenticated;
+grant execute on function public.sv_admin_reveal(text, uuid) to anon, authenticated;
 grant execute on function public.sv_admin_change_password(text, text) to anon, authenticated;
 grant execute on function public.sv_admin_save_notify(text, text, text) to anon, authenticated;
 grant execute on function public.sv_admin_test_notify(text) to anon, authenticated;

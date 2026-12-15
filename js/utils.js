@@ -191,3 +191,21 @@ export function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(u), 1500);
 }
 export const waLink = (phone, text) => `https://wa.me/${String(phone).replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+
+// Base64 ⇄ bytes (llaves y datos cifrados de la caja fuerte de claves).
+export const bufToB64 = buf => { const b = new Uint8Array(buf); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
+export const b64ToBuf = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+
+// Planes: cada uno incluye todo lo del anterior.
+export const PLANS = {
+  stock: { name: 'Stock', icon: 'box', rank: 0, desc: 'Control de stock: productos, ingresos y salidas, escáner, voz, etiquetas y empleados.' },
+  precios: { name: 'Stock + Precios', icon: 'cash', rank: 1, desc: 'Todo lo de Stock + precios de venta y costo, dólar, ventas, compras, remitos con precio y reportes de ganancias.' },
+  tienda: { name: 'Tienda', icon: 'sparkles', rank: 2, desc: 'Todo lo de Stock + Precios + tienda online con fotos, categorías y consultas por WhatsApp.' },
+};
+export const planName = p => PLANS[p]?.name || 'Sin plan';
+// Contraseña fácil de dictar: palabra + 4 números (ej.: "mate-4821").
+export function makePassword() {
+  const words = ['mate', 'sol', 'rio', 'luna', 'pampa', 'tango', 'cielo', 'nube', 'trigo', 'puma', 'monte', 'lago', 'faro', 'ceibo', 'bosque', 'arena'];
+  const r = new Uint32Array(2); crypto.getRandomValues(r);
+  return `${words[r[0] % words.length]}-${String(1000 + (r[1] % 9000))}`;
+}

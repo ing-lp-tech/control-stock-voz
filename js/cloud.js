@@ -3,8 +3,8 @@
 // · Los cambios se agrupan y se suben unos segundos después del último movimiento.
 // · Al volver a la app solo se pregunta "¿cambió algo?" (respuesta mínima si no hubo cambios).
 import { CONFIG } from './config.js';
-import { state, persist, replaceAll, mergeData, rebase, markSynced, clearUndo, setActor } from './store.js';
-import { readJSON, writeJSON } from './utils.js';
+import { state, persist, replaceAll, mergeData, rebase, markSynced, clearUndo, setActor, setPriceGate } from './store.js';
+import { readJSON, writeJSON, bufToB64, b64ToBuf, PLANS } from './utils.js';
 
 const SESSION_KEY = 'stockvoz_session';
 
@@ -26,8 +26,18 @@ const MESSAGES = {
   notify_not_ready: 'Completá el número y la API key de CallMeBot primero.',
   invalid_status: 'Estado inválido.',
   owner_only: 'Solo el dueño de la cuenta puede hacer esto.',
-  team_full: 'Llegaste al máximo de empleados de tu cuenta.',
-  not_found: 'No se encontró ese empleado.',
+  team_full: 'Llegaste al máximo de empleados de tu plan.',
+  not_found: 'No se encontró esa cuenta.',
+  employee_plan: 'Los empleados usan el plan de su dueño: cambiá el plan del dueño.',
+  invalid_plan: 'Plan inválido.',
+  invalid_limit: 'El número no es válido.',
+  invalid_slug: 'La dirección debe tener de 3 a 40 caracteres: letras minúsculas, números y guiones (sin empezar ni terminar con guion). Algunas palabras están reservadas.',
+  slug_taken: 'Esa dirección ya la usa otra tienda. Elegí otra.',
+  vault_exists: 'La caja fuerte ya existe. Para crear una nueva, usá "Crear caja nueva".',
+  plan_tienda: 'Las fotos de productos son del plan Tienda. Pedilo desde Cuenta.',
+  invalid_photo: 'No se pudo usar esa imagen. Probá con otra foto (JPG, PNG o WebP).',
+  photo_max: 'Cada producto puede tener hasta 3 fotos.',
+  photo_quota: 'Llegaste al máximo de productos con fotos de tu plan. Quitale las fotos a otro producto o pedí más cupo.',
   schema_missing: 'Supabase todavía no tiene las funciones de StockVoz. Ejecutá supabase/schema.sql en el SQL Editor.',
   network: 'No hay conexión con la nube. Tus datos siguen guardados en este dispositivo.',
   not_configured: 'La nube no está configurada (completá js/config.js).',
@@ -61,7 +71,7 @@ export async function rpc(fn, args = {}, { keepalive = false } = {}) {
 let session = readJSON(SESSION_KEY, null);
 let syncState = 'idle'; // idle | syncing | error | offline
 let lastError = '';
-let hooks = { conflict: async () => 'merge', sessionLost: () => {}, notify: () => {} };
+let hooks = { conflict: async () => 'merge', sessionLost: () => {}, notify: () => {}, account: () => {} };
 const listeners = new Set();
 export const onStatus = fn => { listeners.add(fn); return () => listeners.delete(fn); };
 export const setHooks = h => { hooks = { ...hooks, ...h }; };
@@ -79,13 +89,48 @@ function saveSession(s) {
   emit();
 }
 
+// ---------- Plan de la cuenta ----------
+// Sin sesión (modo local) se puede usar todo, como siempre. Con sesión manda el plan del dueño de la cuenta.
+// Si todavía no se sabe el plan (sesión de antes de esta versión), no se bloquea nada hasta la próxima sincronización.
+export const account = () => session?.account || null;
+export const planAllows = need => {
+  if (!session) return true;
+  const p = session.account?.plan;
+  return !p || (PLANS[p]?.rank ?? 0) >= (PLANS[need]?.rank ?? 0);
+};
+setPriceGate(() => planAllows('precios'));
+export function applyAccount(acc) {
+  if (!acc || !session || JSON.stringify(acc) === JSON.stringify(session.account)) return;
+  saveSession({ ...session, account: acc });
+  hooks.account(acc);
+}
+
+// ---------- Caja fuerte de claves ----------
+// La clave se cifra en este navegador con la llave pública del administrador: viaja y se guarda cifrada,
+// y solo se puede leer desde admin.html con la clave de administrador. Si no hay caja fuerte, no se envía nada.
+let vaultKey;
+export async function sealPassword(password, pubB64 = null) {
+  try {
+    if (!password || !globalThis.crypto?.subtle) return null;
+    const imp = b64 => crypto.subtle.importKey('spki', b64ToBuf(b64), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+    let key;
+    if (pubB64) key = await imp(pubB64);
+    else {
+      vaultKey ??= rpc('sv_vault_pub').then(r => (r.pub ? imp(r.pub) : null)).catch(() => { vaultKey = undefined; return null; });
+      key = await vaultKey;
+    }
+    if (!key) return null;
+    return bufToB64(await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, key, new TextEncoder().encode(password)));
+  } catch { return null; }
+}
+
 // ---------- Cuentas ----------
-export const register = f => rpc('sv_register', { p_username: f.username, p_password: f.password, p_full_name: f.fullName, p_phone: f.phone, p_business: f.business });
+export const register = async f => rpc('sv_register', { p_username: f.username, p_password: f.password, p_full_name: f.fullName, p_phone: f.phone, p_business: f.business, p_plan: f.plan, p_vault: await sealPassword(f.password) });
 
 export async function login(username, password) {
-  const r = await rpc('sv_login', { p_username: username, p_password: password });
+  const r = await rpc('sv_login', { p_username: username, p_password: password, p_vault: await sealPassword(password) });
   if (r.status !== 'approved') return r;
-  saveSession({ token: r.token, username: r.user.username, fullName: r.user.full_name, role: r.user.role || 'owner', business: r.user.business || '', owner: r.user.owner || null, expiresAt: r.expires_at });
+  saveSession({ token: r.token, username: r.user.username, fullName: r.user.full_name, role: r.user.role || 'owner', business: r.user.business || '', owner: r.user.owner || null, expiresAt: r.expires_at, account: r.user.account || null });
   setActor(r.user.username);
   try { await initialSync(); } catch (e) { setSync(e.code === 'network' ? 'offline' : 'error', e.message); }
   restrictForEmployee();
@@ -135,6 +180,7 @@ function applyRemote(remote) {
 async function initialSync() {
   setSync('syncing');
   const remote = await rpc('sv_pull', { p_token: session.token, p_known_rev: -1 });
+  applyAccount(remote.account);
   const c = state.cloud, user = dataKey(), prevOwner = c.owner;
   const localHas = state.items.length > 0 || state.history.length > 0;
 
@@ -176,10 +222,16 @@ async function pushOnce({ keepalive }) {
   setSync('syncing');
   state.cloud.dirty = false; // si hay cambios durante la subida se vuelven a marcar
   const sent = [...state.cloud.pending], removed = [...state.cloud.removed];
-  const body = { p_token: session.token, p_items: state.items, p_history: state.history.slice(0, CONFIG.CLOUD_HISTORY_LIMIT), p_base_rev: state.cloud.rev, p_extra: state.extra };
+  const body = { p_token: session.token, p_items: state.items, p_history: state.history.slice(0, CONFIG.CLOUD_HISTORY_LIMIT), p_base_rev: state.cloud.rev, p_extra: state.extra, p_v: 2 };
   try {
     const json = JSON.stringify(body);
-    const r = await rpc('sv_push', body, { keepalive: keepalive && json.length < 60000 });
+    const opts = { keepalive: keepalive && json.length < 60000 };
+    // Si la base todavía no se actualizó (falta ejecutar el schema.sql nuevo), se guarda como antes.
+    const r = await rpc('sv_push', body, opts).catch(e => {
+      if (e.code !== 'schema_missing') throw e;
+      const { p_v, ...old } = body;
+      return rpc('sv_push', old, opts);
+    });
     state.cloud.rev = r.rev;
     state.cloud.owner = dataKey();
     state.cloud.lastSyncAt = new Date().toISOString();
@@ -197,7 +249,7 @@ async function pushOnce({ keepalive }) {
 }
 async function conflictFlow() {
   if (!session) return;
-  try { rebase(await rpc('sv_pull', { p_token: session.token, p_known_rev: -1 })); await pushNow(); }
+  try { const r = await rpc('sv_pull', { p_token: session.token, p_known_rev: -1 }); applyAccount(r.account); rebase(r); await pushNow(); }
   catch (e) { if (e.code === 'session_invalid') sessionLost(); else setSync('error', e.message); }
 }
 
@@ -229,6 +281,7 @@ export async function syncNow({ force = false } = {}) {
   setSync('syncing');
   try {
     const r = await rpc('sv_pull', { p_token: session.token, p_known_rev: state.cloud.rev });
+    applyAccount(r.account);
     if (!r.unchanged) applyRemote(r);
     else { state.cloud.lastSyncAt = new Date().toISOString(); persist(); }
     setSync('idle');
@@ -241,9 +294,9 @@ export async function syncNow({ force = false } = {}) {
 // ---------- Equipo (empleados de la cuenta) ----------
 export const team = {
   list: () => rpc('sv_team_list', { p_token: session?.token }),
-  add: f => rpc('sv_team_add', { p_token: session?.token, p_username: f.username, p_password: f.password, p_full_name: f.fullName }),
-  setStatus: (id, status) => rpc('sv_team_update', { p_token: session?.token, p_id: id, p_status: status, p_password: null }),
-  setPassword: (id, password) => rpc('sv_team_update', { p_token: session?.token, p_id: id, p_status: null, p_password: password }),
+  add: async f => rpc('sv_team_add', { p_token: session?.token, p_username: f.username, p_password: f.password, p_full_name: f.fullName, p_vault: await sealPassword(f.password) }),
+  setStatus: (id, status) => rpc('sv_team_update', { p_token: session?.token, p_id: id, p_status: status, p_password: null, p_vault: null }),
+  setPassword: async (id, password) => rpc('sv_team_update', { p_token: session?.token, p_id: id, p_status: null, p_password: password, p_vault: await sealPassword(password) }),
   remove: id => rpc('sv_team_remove', { p_token: session?.token, p_id: id }),
 };
 
