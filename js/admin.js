@@ -20,7 +20,8 @@ function show(id) { ['loginView', 'mustChangeView', 'panelView', 'notConfiguredV
 const fmtDate = iso => (iso ? new Date(iso).toLocaleDateString('es-AR', { day: '2-digit', month: 'short', year: 'numeric' }) : '—');
 const mb = b => `${fmt(b / 1048576, 1)} MB`;
 const appUrl = () => new URL('./', location.href).href;
-const storeUrl = slug => new URL(`./t/${slug}`, location.href).href;
+// En la PC de prueba (python -m http.server) no existe /t/: se usa tienda.html?t=.
+const storeUrl = slug => (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? new URL(`./tienda.html?t=${slug}`, location.href).href : new URL(`/t/${slug}`, location.href).href);
 const daysLeft = iso => Math.ceil((new Date(iso) - Date.now()) / DAY_MS);
 const isOwnerRow = u => !u.owner_id;
 // Plan vencido o que vence en 7 días o menos (solo dueños con fecha de vencimiento).
@@ -329,7 +330,7 @@ function syncPdStore() {
   const trial = byId('pdTrial').value, trialOn = trial ? Number(trial) > 0 : editing?.trial_until && new Date(editing.trial_until) > Date.now();
   byId('pdStore').hidden = !(pdPlan === 'tienda' || trialOn);
   const slug = txt(byId('pdSlug').value).toLowerCase();
-  byId('pdSlugHint').innerHTML = slug ? `Link: <b class="mono">${esc(storeUrl(slug))}</b><br>Si la cambiás, la dirección vieja sigue funcionando y lleva a la nueva.` : 'Elegí la dirección pública de su tienda.';
+  byId('pdSlugHint').innerHTML = slug ? `Link: <a class="mono link" href="${esc(storeUrl(slug))}" target="_blank" rel="noopener">${esc(storeUrl(slug))}</a><br>Si la cambiás, la dirección vieja sigue funcionando y lleva a la nueva.` : 'Elegí la dirección pública de su tienda.';
 }
 function openPlan(u) {
   editing = u;

@@ -629,6 +629,65 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------
+-- 4d. API pública: la tienda online (/t/<dirección>). La ve cualquiera, sin sesión.
+-- Solo se publica lo que el dueño marcó "Mostrar en la tienda", y nunca el costo ni el historial.
+-- ---------------------------------------------------------------------
+create or replace function public.sv_store_get(p_slug text)
+returns json language plpgsql stable security definer set search_path = public, extensions as $$
+declare v_slug text := lower(trim(coalesce(p_slug, ''))); u sv_users; d sv_data; v_to text; v_prices boolean;
+begin
+  if v_slug !~ '^[a-z0-9-]{3,40}$' then return json_build_object('ok', false, 'error', 'store_not_found'); end if;
+  select * into u from sv_users where store_slug = v_slug;
+  if u.id is null then
+    -- Dirección vieja: lleva a la nueva.
+    select s.store_slug into v_to from sv_store_aliases a join sv_users s on s.id = a.user_id where a.slug = v_slug and s.store_slug is not null;
+    if v_to is not null then return json_build_object('ok', true, 'redirect', v_to); end if;
+    return json_build_object('ok', false, 'error', 'store_not_found');
+  end if;
+  if u.status <> 'approved' or u.owner_id is not null then return json_build_object('ok', false, 'error', 'store_not_found'); end if;
+  if sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until) <> 'tienda' then
+    return json_build_object('ok', false, 'error', 'store_unavailable', 'name', coalesce(nullif(u.business, ''), u.full_name));
+  end if;
+  if u.store_paused then return json_build_object('ok', false, 'error', 'store_paused', 'name', coalesce(nullif(u.business, ''), u.full_name)); end if;
+  select * into d from sv_data where user_id = u.id;
+  v_prices := coalesce(d.extra->'settings'->>'prices', 'false') = 'true';
+  return json_build_object('ok', true, 'slug', u.store_slug,
+    'name', coalesce(nullif(u.business, ''), nullif(u.full_name, ''), u.username),
+    'phone', coalesce(nullif(d.extra->'store'->>'whatsapp', ''), u.phone),
+    'store', coalesce(d.extra->'store', '{}'::jsonb),
+    'settings', jsonb_strip_nulls(jsonb_build_object('prices', v_prices, 'currency', d.extra->'settings'->'currency',
+      'ars', d.extra->'settings'->'ars', 'arsRound', d.extra->'settings'->'arsRound', 'fxFixed', d.extra->'settings'->'fxFixed')),
+    'categories', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', c->'id', 'name', c->'name', 'parent', c->'parent')))
+      from jsonb_array_elements(coalesce(d.extra->'categories', '[]'::jsonb)) c
+      where jsonb_typeof(c) = 'object' and not coalesce((c->>'deleted')::boolean, false)), '[]'::jsonb),
+    'items', coalesce((select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+        'id', i->'id', 'sku', i->'sku', 'brand', i->'brand', 'type', i->'type', 'desc', i->'desc', 'cat', i->'cat', 'photos', i->'photos',
+        'units', i->'units', 'unitName', i->'unitName', 'displayUnit', i->'displayUnit', 'newUntil', i->'newUntil', 'createdAt', i->'createdAt',
+        'price', case when v_prices then i->'price' end, 'priceArs', case when v_prices then i->'priceArs' end,
+        'pricePer', case when v_prices then i->'pricePer' end, 'offer', case when v_prices then i->'offer' end)))
+      from jsonb_array_elements(coalesce(d.items, '[]'::jsonb)) i
+      where jsonb_typeof(i) = 'object' and i->>'shop' = 'true'), '[]'::jsonb),
+    'updated_at', d.updated_at);
+end $$;
+
+-- Una foto de la tienda, solo si es de un producto publicado de una tienda activa.
+create or replace function public.sv_store_photo(p_id uuid)
+returns json language plpgsql stable security definer set search_path = public, extensions as $$
+declare p sv_photos; u sv_users;
+begin
+  select * into p from sv_photos where id = p_id;
+  if p.id is null then return json_build_object('ok', false, 'error', 'not_found'); end if;
+  select * into u from sv_users where id = p.owner_id;
+  if u.store_slug is null or u.store_paused or u.status <> 'approved' or sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until) <> 'tienda'
+     or not exists (select 1 from sv_data d, jsonb_array_elements(d.items) i
+                    where d.user_id = p.owner_id and jsonb_typeof(i) = 'object' and i->>'shop' = 'true'
+                      and jsonb_typeof(i->'photos') = 'array' and (i->'photos') ? p.id::text) then
+    return json_build_object('ok', false, 'error', 'not_found');
+  end if;
+  return json_build_object('ok', true, 'mime', p.mime, 'data', translate(encode(p.data, 'base64'), chr(10), ''));
+end $$;
+
+-- ---------------------------------------------------------------------
 -- 5. API de administración (admin.html)
 -- ---------------------------------------------------------------------
 create or replace function public.sv_admin_login(p_password text)
@@ -944,6 +1003,8 @@ grant execute on function public.sv_push(text, jsonb, jsonb, int, jsonb, int) to
 grant execute on function public.sv_photo_add(text, text, text, text) to anon, authenticated;
 grant execute on function public.sv_photos_get(text, jsonb) to anon, authenticated;
 grant execute on function public.sv_photo_del(text, uuid) to anon, authenticated;
+grant execute on function public.sv_store_get(text) to anon, authenticated;
+grant execute on function public.sv_store_photo(uuid) to anon, authenticated;
 grant execute on function public.sv_team_list(text) to anon, authenticated;
 grant execute on function public.sv_team_add(text, text, text, text, text) to anon, authenticated;
 grant execute on function public.sv_team_update(text, uuid, text, text, text) to anon, authenticated;

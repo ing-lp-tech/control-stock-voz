@@ -1,6 +1,6 @@
 // Service worker de StockVoz: la app abre sin internet después de la primera visita.
 // Al publicar cambios, subí VERSION para que los usuarios reciban la actualización.
-const VERSION = 'stockvoz-v7.1.0';
+const VERSION = 'stockvoz-v7.2.0';
 const CORE = [
   './', './index.html', './admin.html', './manifest.webmanifest', './css/styles.css',
   './js/app.js', './js/admin.js', './js/config.js', './js/utils.js', './js/store.js', './js/cloud.js',
@@ -75,6 +75,7 @@ self.addEventListener('fetch', event => {
       const cached = await caches.match(req, { ignoreSearch: true });
       if (cached) return cached;
       if (req.mode === 'navigate') {
+        if (url.pathname.startsWith('/t/') || url.pathname.includes('tienda')) return (await caches.match('./tienda.html')) || Response.error();
         const fallback = url.pathname.includes('admin') ? './admin.html' : './index.html';
         return (await caches.match(fallback)) || (await caches.match('./')) || Response.error();
       }

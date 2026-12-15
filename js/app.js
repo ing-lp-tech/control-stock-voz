@@ -1594,6 +1594,8 @@ async function deleteEditing() {
 // =========================================================
 let shopEdit = null; // { id, busy }
 const tiendaPlan = () => !!cloud.getSession() && cloud.account()?.plan === 'tienda';
+// Link público de la tienda (en la PC de prueba, tienda.html?t=).
+const storeLink = slug => (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? new URL(`./tienda.html?t=${slug}`, location.href).href : new URL(`/t/${slug}`, location.href).href);
 const shopOn = () => tiendaPlan() && canManage();
 const curSign = c => (c === 'USD' ? 'US$' : '$');
 
@@ -1609,6 +1611,9 @@ function renderShopEdit(i) {
   byId('eOffer').value = o ? fmt(o) : '';
   byId('eOfferLabel').textContent = `Precio de oferta (${curSign(cur)})`;
   byId('eNew').checked = S.isNewItem(i);
+  const slug = cloud.account()?.store_slug;
+  byId('eShopLink').hidden = !slug;
+  if (slug) byId('eShopLink').href = `${storeLink(slug)}#p=${encodeURIComponent(i.id)}`;
   renderShopHints();
   renderPhotos();
 }
@@ -3350,7 +3355,19 @@ function renderPlanCard(card, s) {
     ? `<a class="btn btn-wa" href="${waLink(CONFIG.ADMIN_WHATSAPP, planMsg(s, `Quiero renovar mi plan ${planName(acc.plan_base)}.`))}" target="_blank" rel="noopener noreferrer">${icon('whatsapp')}Renovar por WhatsApp</a>` : '';
   card.innerHTML = `<div class="card-head"><div class="card-title"><span class="card-icon">${icon(cur.icon)}</span><div><h3>${emp ? 'Plan de la cuenta' : 'Tu plan'}: ${esc(cur.name)}</h3><p>${emp ? 'Lo maneja el dueño de la cuenta' : 'Cada plan incluye todo lo del anterior'}</p></div></div></div>
     ${st.tone ? `<div class="notice ${st.tone}" style="margin-bottom:12px">${icon(st.tone === 'info' ? 'sparkles' : 'clock')}<span>${esc(st.text)}</span></div>` : `<p class="small muted" style="margin-bottom:12px">${esc(st.text)}</p>`}
-    <div class="plan-list">${rows}</div>${acc.plan === 'tienda' ? `<p class="small muted" style="margin-top:12px">${icon('image', 'sm')} Productos con fotos: <b>${fmt(acc.photo_used ?? S.photoItems())}</b> de <b>${fmt(acc.photo_limit ?? 20)}</b> (hasta 3 fotos cada uno).</p>` : ''}${renew ? `<div class="row" style="margin-top:12px">${renew}</div>` : ''}`;
+    <div class="plan-list">${rows}</div>${acc.plan === 'tienda' ? storeBox(acc, s) : ''}${renew ? `<div class="row" style="margin-top:12px">${renew}</div>` : ''}`;
+}
+// Tu tienda online: link para ver, copiar y compartir, y el cupo de fotos.
+function storeBox(acc, s) {
+  const n = state.items.filter(i => i.shop).length;
+  const quota = `${icon('image', 'sm')} Productos con fotos: <b>${fmt(acc.photo_used ?? S.photoItems())}</b> de <b>${fmt(acc.photo_limit ?? 20)}</b> · publicados: <b>${fmt(n)}</b>`;
+  if (!acc.store_slug) {
+    return `<div class="notice info" style="margin-top:12px;flex-wrap:wrap">${icon('store')}<span class="grow">Tu tienda todavía no tiene dirección. Pedísela al administrador.<br><small>${quota}</small></span>${s.role === 'employee' ? '' : `<a class="btn btn-sm btn-wa" href="${waLink(CONFIG.ADMIN_WHATSAPP, planMsg(s, 'Quiero activar la dirección de mi tienda online.'))}" target="_blank" rel="noopener noreferrer">${icon('whatsapp', 'sm')}Pedir dirección</a>`}</div>`;
+  }
+  const url = storeLink(acc.store_slug);
+  return `<div class="store-box"><div class="grow"><strong>${icon('store', 'sm')} Tu tienda online${acc.store_paused ? ' <span class="badge badge-warn">En pausa</span>' : ''}</strong><a class="link mono small" href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, ''))}</a><small class="muted">${quota}</small></div>
+    <div class="row"><a class="btn btn-primary btn-sm" href="${esc(url)}" target="_blank" rel="noopener">${icon('external', 'sm')}Ver mi tienda</a><button class="btn btn-ghost btn-sm" type="button" data-store-copy="${esc(url)}">${icon('file', 'sm')}Copiar link</button>${!n ? '' : `<a class="btn btn-ghost btn-sm" href="https://wa.me/?text=${encodeURIComponent(`Mirá mi catálogo: ${url}`)}" target="_blank" rel="noopener noreferrer">${icon('whatsapp', 'sm')}Compartir</a>`}</div>
+    ${n ? '' : '<p class="hint" style="margin:0">Todavía no publicaste productos: en Inventario, editá un producto y activá <b>Mostrar en la tienda</b>.</p>'}</div>`;
 }
 // Aviso de vencimiento: como mucho una vez por día y solo al dueño.
 function warnPlanOnce() {
@@ -3833,6 +3850,12 @@ function bindEvents() {
   byId('eDelete').onclick = deleteEditing;
   byId('eLabel').onclick = () => { byId('editDialog').close(); labelsFor([editingId]); };
   initShopEdit();
+  document.addEventListener('click', async e => {
+    const b = e.target.closest('[data-store-copy]');
+    if (!b) return;
+    try { await navigator.clipboard.writeText(b.dataset.storeCopy); toast('Link de la tienda copiado'); }
+    catch { toast(b.dataset.storeCopy, { duration: 8000 }); }
+  });
   byId('eBarcodeCam').onclick = () => openCamera({ onCode: c => { byId('eBarcode').value = upper(c); } });
 
   // Etiquetas
