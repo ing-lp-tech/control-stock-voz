@@ -403,6 +403,10 @@ export const STORE_THEMES = {
   urbano: { name: 'Urbano', sample: 'NEW DROP', desc: 'Streetwear: blanco y negro, letras gruesas en mayúscula, logo al centro.' },
   boutique: { name: 'Boutique', sample: 'Colección', desc: 'Ropa de mujer: tonos rosados, letras con serifa y fotos en arco.' },
   recreo: { name: 'Recreo', sample: '¡Hola!', desc: 'Ropa de chicos: colores alegres, bordes redondos y etiquetas tipo sticker.' },
+  noche: { name: 'Noche', sample: 'SELECCIÓN', desc: 'Elegante y oscuro, con detalles dorados. Joyería, perfumería, lencería, fiesta.' },
+  natural: { name: 'Natural', sample: 'Hecho a mano', desc: 'Tonos tierra y verde salvia, formas suaves. Cosmética, deco, dietética, bebés.' },
+  deportivo: { name: 'Deportivo', sample: 'A FULL', desc: 'Verde flúo y negro, letras en cursiva y cortes en diagonal. Ropa deportiva y calzado.' },
+  mayorista: { name: 'Mayorista', sample: 'x Mayor', desc: 'Compacto y directo: más productos por pantalla, código y precio bien grandes.' },
 };
 export const BENEFIT_ICONS = { truck: 'Envíos', box: 'Por mayor', card: 'Pagos', refresh: 'Cambios', chat: 'Atención', star: 'Calidad', shield: 'Compra segura', clock: 'Horario', tag: 'Ofertas', pin: 'Local' };
 export const storeConfig = () => state.extra.store || (state.extra.store = {});

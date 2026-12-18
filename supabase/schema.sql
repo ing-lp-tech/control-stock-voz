@@ -132,6 +132,41 @@ create index if not exists sv_photos_owner_idx on public.sv_photos(owner_id, ite
 alter table public.sv_photos enable row level security;
 revoke all on public.sv_photos from anon, authenticated;
 
+-- Pedidos que llegan desde la tienda online (v7.4). Los manda cualquier visitante (sin sesión), por eso van
+-- aparte, con límites, y nunca tocan el stock: el comerciante los convierte en venta desde la app.
+create table if not exists public.sv_orders (
+  id         uuid primary key default gen_random_uuid(),
+  owner_id   uuid not null references public.sv_users(id) on delete cascade,
+  number     int  not null,
+  status     text not null default 'new' check (status in ('new', 'done', 'cancelled')),
+  name       text not null default '',
+  note       text not null default '',
+  lines      jsonb not null default '[]'::jsonb,
+  totals     jsonb not null default '{}'::jsonb,
+  remito_id  text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists sv_orders_owner_idx on public.sv_orders(owner_id, created_at desc);
+create unique index if not exists sv_orders_number_idx on public.sv_orders(owner_id, number);
+alter table public.sv_orders enable row level security;
+revoke all on public.sv_orders from anon, authenticated;
+
+-- Estadísticas de la tienda: UNA fila por tienda y por día (la tabla no crece con cada visita).
+-- items: { id_del_producto: veces que se abrió }.
+create table if not exists public.sv_store_stats (
+  owner_id uuid not null references public.sv_users(id) on delete cascade,
+  day      date not null,
+  visits   int  not null default 0,
+  views    int  not null default 0,
+  wa       int  not null default 0,
+  orders   int  not null default 0,
+  items    jsonb not null default '{}'::jsonb,
+  primary key (owner_id, day)
+);
+alter table public.sv_store_stats enable row level security;
+revoke all on public.sv_store_stats from anon, authenticated;
+
 -- ---------------------------------------------------------------------
 -- 2. Funciones internas (no expuestas a la API)
 -- ---------------------------------------------------------------------
@@ -193,6 +228,7 @@ language sql stable security definer set search_path = public, extensions as $$
     'plan_base', u.plan, 'expires_at', u.plan_expires_at, 'trial_until', u.trial_until,
     'photo_limit', u.photo_limit, 'store_slug', u.store_slug, 'store_paused', u.store_paused,
     'photo_used', (select count(distinct p.item_id) from sv_photos p where p.owner_id = u.id and left(p.item_id, 2) <> '__'),
+    'orders_new', (select count(*) from sv_orders o where o.owner_id = u.id and o.status = 'new'),
     'max_team', sv_max_team(sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until)))
   from sv_users u where u.id = p_owner
 $$;
@@ -712,6 +748,129 @@ begin
     'about', left(coalesce(d.extra->'store'->>'about', ''), 200), 'image', v_img);
 end $$;
 
+-- Tienda activa para recibir pedidos y estadísticas: devuelve el id del dueño o null.
+create or replace function public.sv_store_owner(p_slug text) returns uuid
+language sql stable security definer set search_path = public, extensions as $$
+  select u.id from sv_users u
+  where u.store_slug = lower(trim(coalesce(p_slug, ''))) and u.status = 'approved' and u.owner_id is null
+    and not u.store_paused and sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until) = 'tienda'
+$$;
+
+-- Suma una visita, una vista de producto o un toque en WhatsApp al día de hoy (hora de Argentina).
+-- p_kind: 'visit' | 'view' (p_item = id del producto) | 'wa'. La tienda cuenta una vez por persona y día.
+create or replace function public.sv_store_hit(p_slug text, p_kind text, p_item text default null)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_owner uuid := sv_store_owner(p_slug); v_day date := (now() at time zone 'America/Argentina/Buenos_Aires')::date;
+begin
+  if v_owner is null or p_kind not in ('visit', 'view', 'wa') then return json_build_object('ok', false); end if;
+  insert into sv_store_stats as t (owner_id, day, visits, views, wa, items)
+  values (v_owner, v_day, (p_kind = 'visit')::int, (p_kind = 'view')::int, (p_kind = 'wa')::int,
+          case when p_kind = 'view' and coalesce(p_item, '') ~ '^[A-Za-z0-9-]{1,64}$' then jsonb_build_object(p_item, 1) else '{}'::jsonb end)
+  on conflict (owner_id, day) do update set
+    visits = t.visits + (p_kind = 'visit')::int,
+    views  = t.views + (p_kind = 'view')::int,
+    wa     = t.wa + (p_kind = 'wa')::int,
+    -- Hasta 400 productos distintos por día (freno para que la fila no crezca sin límite).
+    items  = case when p_kind = 'view' and coalesce(p_item, '') ~ '^[A-Za-z0-9-]{1,64}$' and ((t.items ? p_item) or (select count(*) from jsonb_object_keys(t.items)) < 400)
+                  then t.items || jsonb_build_object(p_item, coalesce((t.items->>p_item)::int, 0) + 1) else t.items end;
+  return json_build_object('ok', true);
+end $$;
+
+-- Pedido desde la tienda (antes de abrir WhatsApp). El servidor arma las líneas con los datos guardados
+-- de cada producto: solo vale lo publicado. El precio es el que mostró la tienda (estimado; se confirma al vender).
+-- p_lines: [{ id, qty, mode: 'unit' | 'dozen', price?, cur? }]
+create or replace function public.sv_order_add(p_slug text, p_lines jsonb, p_name text default '', p_note text default '')
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_owner uuid := sv_store_owner(p_slug); d sv_data; v_lines jsonb := '[]'::jsonb; v_totals jsonb := '{}'::jsonb;
+  l jsonb; it jsonb; v_qty int; v_mode text; v_units numeric; v_price numeric; v_cur text; v_amount numeric; v_n int; v_id uuid;
+  v_day date := (now() at time zone 'America/Argentina/Buenos_Aires')::date;
+begin
+  if v_owner is null then return json_build_object('ok', false, 'error', 'store_not_found'); end if;
+  if jsonb_typeof(p_lines) <> 'array' or jsonb_array_length(p_lines) not between 1 and 60 or pg_column_size(p_lines) > 20000 then
+    return json_build_object('ok', false, 'error', 'invalid_payload');
+  end if;
+  -- Frenos anti-abuso: 40 pedidos por hora y 300 sin atender por tienda.
+  if (select count(*) from sv_orders where owner_id = v_owner and created_at > now() - interval '1 hour') >= 40
+     or (select count(*) from sv_orders where owner_id = v_owner and status = 'new') >= 300 then
+    return json_build_object('ok', false, 'error', 'too_many_orders');
+  end if;
+  select * into d from sv_data where user_id = v_owner;
+  if coalesce((d.extra->'store'->'vacation'->>'on')::boolean, false)
+     and (coalesce(d.extra->'store'->'vacation'->>'until', '') = '' or (d.extra->'store'->'vacation'->>'until') >= v_day::text) then
+    return json_build_object('ok', false, 'error', 'vacation');
+  end if;
+  for l in select value from jsonb_array_elements(p_lines) loop
+    select i into it from jsonb_array_elements(coalesce(d.items, '[]'::jsonb)) i
+      where jsonb_typeof(i) = 'object' and i->>'shop' = 'true' and i->>'id' = l->>'id' limit 1;
+    if it is null then continue; end if;
+    v_qty := case when jsonb_typeof(l->'qty') = 'number' then least(greatest(floor((l->>'qty')::numeric), 0), 9999)::int else 0 end;
+    if v_qty = 0 then continue; end if;
+    v_mode := case when l->>'mode' = 'dozen' and coalesce(it->>'unitName', 'unidades') = 'unidades' then 'dozen' else 'unit' end;
+    v_units := v_qty * case when v_mode = 'dozen' then 12 else 1 end;
+    v_price := case when jsonb_typeof(l->'price') = 'number' and (l->>'price')::numeric > 0 then least((l->>'price')::numeric, 1e9) end;
+    v_cur := case when l->>'cur' in ('ARS', 'USD') then l->>'cur' end;
+    v_amount := case when v_price is not null and v_cur is not null and jsonb_typeof(l->'amount') = 'number' then least(greatest((l->>'amount')::numeric, 0), 1e10) end;
+    v_lines := v_lines || jsonb_build_array(jsonb_strip_nulls(jsonb_build_object('id', it->>'id', 'sku', it->>'sku',
+      'title', left(trim(concat_ws(' ', it->>'type', it->>'brand')), 120), 'qty', v_qty, 'mode', v_mode, 'units', v_units,
+      'price', v_price, 'per', case when v_price is not null then (case when l->>'per' = 'dozen' then 'dozen' else 'unit' end) end, 'cur', v_cur, 'amount', v_amount)));
+    if v_amount is not null then v_totals := v_totals || jsonb_build_object(v_cur, coalesce((v_totals->>v_cur)::numeric, 0) + v_amount); end if;
+  end loop;
+  if jsonb_array_length(v_lines) = 0 then return json_build_object('ok', false, 'error', 'empty_order'); end if;
+  perform pg_advisory_xact_lock(hashtext(v_owner::text));   -- número correlativo sin repetir
+  v_n := coalesce((select max(number) from sv_orders where owner_id = v_owner), 0) + 1;
+  insert into sv_orders(owner_id, number, name, note, lines, totals)
+  values (v_owner, v_n, left(trim(coalesce(p_name, '')), 60), left(trim(coalesce(p_note, '')), 300), v_lines, v_totals)
+  returning id into v_id;
+  insert into sv_store_stats as t (owner_id, day, orders) values (v_owner, v_day, 1)
+  on conflict (owner_id, day) do update set orders = t.orders + 1;
+  return json_build_object('ok', true, 'number', v_n);
+end $$;
+
+-- ---- Pedidos y estadísticas en la app (solo el dueño) ----
+-- Últimos 200 pedidos. Los atendidos o cancelados de hace más de 6 meses se borran solos.
+create or replace function public.sv_orders_list(p_token text)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_data uuid; v_role text;
+begin
+  select c.data_id, c.role into v_data, v_role from sv_ctx(p_token) c;
+  if v_data is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
+  if v_role <> 'owner' then return json_build_object('ok', false, 'error', 'owner_only'); end if;
+  delete from sv_orders where owner_id = v_data and status <> 'new' and updated_at < now() - interval '180 days';
+  return json_build_object('ok', true, 'orders', coalesce((select json_agg(json_build_object('id', o.id, 'number', o.number, 'status', o.status,
+      'name', o.name, 'note', o.note, 'lines', o.lines, 'totals', o.totals, 'remito_id', o.remito_id, 'created_at', o.created_at, 'updated_at', o.updated_at)
+      order by o.created_at desc) from (select * from sv_orders where owner_id = v_data order by created_at desc limit 200) o), '[]'::json),
+    'account', sv_account(v_data));
+end $$;
+
+-- p_status: 'new' | 'done' | 'cancelled' · p_remito: id del remito o venta que se hizo con el pedido.
+create or replace function public.sv_order_set(p_token text, p_id uuid, p_status text, p_remito text default null)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_data uuid; v_role text;
+begin
+  select c.data_id, c.role into v_data, v_role from sv_ctx(p_token) c;
+  if v_data is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
+  if v_role <> 'owner' then return json_build_object('ok', false, 'error', 'owner_only'); end if;
+  if p_status not in ('new', 'done', 'cancelled') then return json_build_object('ok', false, 'error', 'invalid_status'); end if;
+  update sv_orders set status = p_status, updated_at = now(),
+    remito_id = case when p_status = 'done' then coalesce(left(p_remito, 64), remito_id) when p_status = 'new' then null else remito_id end
+  where id = p_id and owner_id = v_data;
+  if not found then return json_build_object('ok', false, 'error', 'not_found'); end if;
+  return json_build_object('ok', true, 'account', sv_account(v_data));
+end $$;
+
+-- Estadísticas de los últimos p_days días (máximo 365). Las de más de 400 días se borran solas.
+create or replace function public.sv_store_stats_get(p_token text, p_days int default 30)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_data uuid; v_role text; v_from date := (now() at time zone 'America/Argentina/Buenos_Aires')::date - (least(greatest(coalesce(p_days, 30), 1), 365) - 1);
+begin
+  select c.data_id, c.role into v_data, v_role from sv_ctx(p_token) c;
+  if v_data is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
+  if v_role <> 'owner' then return json_build_object('ok', false, 'error', 'owner_only'); end if;
+  delete from sv_store_stats where owner_id = v_data and day < now()::date - 400;
+  return json_build_object('ok', true, 'from', v_from, 'days', coalesce((select json_agg(json_build_object('day', s.day, 'visits', s.visits, 'views', s.views,
+      'wa', s.wa, 'orders', s.orders, 'items', s.items) order by s.day) from sv_store_stats s where s.owner_id = v_data and s.day >= v_from), '[]'::json));
+end $$;
+
 -- ---------------------------------------------------------------------
 -- 5. API de administración (admin.html)
 -- ---------------------------------------------------------------------
@@ -1018,6 +1177,7 @@ revoke all on function public.sv_account(uuid) from public, anon, authenticated;
 revoke all on function public.sv_vault_ok(text) from public, anon, authenticated;
 revoke all on function public.sv_store_keys() from public, anon, authenticated;
 revoke all on function public.sv_keep_store(jsonb, jsonb) from public, anon, authenticated;
+revoke all on function public.sv_store_owner(text) from public, anon, authenticated;
 
 grant execute on function public.sv_register(text, text, text, text, text, text, text) to anon, authenticated;
 grant execute on function public.sv_login(text, text, text) to anon, authenticated;
@@ -1031,6 +1191,11 @@ grant execute on function public.sv_photo_del(text, uuid) to anon, authenticated
 grant execute on function public.sv_store_get(text) to anon, authenticated;
 grant execute on function public.sv_store_photo(uuid) to anon, authenticated;
 grant execute on function public.sv_store_meta(text) to anon, authenticated;
+grant execute on function public.sv_store_hit(text, text, text) to anon, authenticated;
+grant execute on function public.sv_order_add(text, jsonb, text, text) to anon, authenticated;
+grant execute on function public.sv_orders_list(text) to anon, authenticated;
+grant execute on function public.sv_order_set(text, uuid, text, text) to anon, authenticated;
+grant execute on function public.sv_store_stats_get(text, int) to anon, authenticated;
 grant execute on function public.sv_team_list(text) to anon, authenticated;
 grant execute on function public.sv_team_add(text, text, text, text, text) to anon, authenticated;
 grant execute on function public.sv_team_update(text, uuid, text, text, text) to anon, authenticated;

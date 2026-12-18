@@ -43,6 +43,7 @@
    <a class="nav-item owner-only" href="#/reportes" data-nav="reportes"><i data-i="layers"></i><span>Reportes</span></a>
    <p class="nav-label">Gestión</p>
    <a class="nav-item shop-only" href="#/tienda" data-nav="tienda"><i data-i="store"></i><span>Mi tienda</span></a>
+   <a class="nav-item shop-only" href="#/pedidos" data-nav="pedidos"><i data-i="send"></i><span>Pedidos de la tienda</span><span class="nav-pill" id="navOrders" hidden></span></a>
    <a class="nav-item" href="#/datos" data-nav="datos"><i data-i="database"></i><span>Datos y respaldos</span></a>
    <a class="nav-item" href="#/cuenta" data-nav="cuenta"><i data-i="user"></i><span>Cuenta y nube</span></a>
    <a class="nav-item" href="#/ayuda" data-nav="ayuda"><i data-i="info"></i><span>Ayuda y manual</span></a>
@@ -745,7 +746,7 @@
           <li><b>En el celular</b> el logo mide <b>36 px de alto</b> y hasta unos 190 px de ancho: con letras finas o chicas no se lee. Usá la versión más simple y gruesa de tu logo.</li>
           <li><b>Tamaño mínimo:</b> 400 px de ancho, para que no se vea borroso.</li>
           <li><b>Sin bordes vacíos:</b> la app recorta sola el espacio transparente alrededor.</li>
-          <li><b>Colores:</b> que se lea sobre fondo claro (todos los estilos tienen el encabezado claro). Evitá un logo blanco.</li>
+          <li><b>Colores:</b> que se lea sobre fondo claro. Evitá un logo blanco, salvo en el estilo <b>Noche</b>: ahí el encabezado es oscuro y conviene una versión clara del logo.</li>
           <li><b>Peso:</b> no importa: la app lo achica sola (queda en unos 40 KB).</li>
          </ul>
         </details>
@@ -826,6 +827,30 @@
     </form>
    </section>
 
+   <!-- ===== PEDIDOS DE LA TIENDA (plan Tienda, solo el dueño) ===== -->
+   <section class="view" data-view="pedidos">
+    <div class="card toolbar od-toolbar">
+     <div class="segmented seg-sm" id="odRange" role="group" aria-label="Período de las estadísticas"><button type="button" data-v="7">7 días</button><button type="button" data-v="30">30 días</button><button type="button" data-v="90">90 días</button></div>
+     <span class="grow"></span>
+     <button class="btn btn-ghost btn-sm" type="button" id="odReload" aria-label="Actualizar"><i data-i="refresh"></i><span class="od-lbl">Actualizar</span></button>
+    </div>
+    <div class="kpis" id="odKpis"></div>
+    <div class="grid-2" style="align-items:start">
+     <div class="card">
+      <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="send"></i></span><div><h3>Pedidos</h3><p>Los que te mandan desde la tienda. Convertilos en venta con un toque.</p></div></div></div>
+      <div class="segmented seg-sm od-filter" id="odFilter" role="group" aria-label="Mostrar pedidos"><button type="button" data-v="new">Pendientes</button><button type="button" data-v="done">Vendidos</button><button type="button" data-v="cancelled">Cancelados</button><button type="button" data-v="all">Todos</button></div>
+      <div class="od-list" id="odList"></div>
+     </div>
+     <div class="card">
+      <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="eye"></i></span><div><h3>Visitas a tu tienda</h3><p id="odChartSub">Por día</p></div></div></div>
+      <div class="od-chart" id="odChart"></div>
+      <details class="ms-guide od-table"><summary>Ver como tabla</summary><div id="odTable"></div></details>
+      <h4 class="od-sub">Productos más vistos</h4>
+      <div id="odTop"></div>
+     </div>
+    </div>
+   </section>
+
    <section class="view" data-view="datos">
     <div class="grid-2">
      <div class="card">
@@ -900,7 +925,7 @@
   <a href="#/cargar" data-nav="cargar" class="bn-item"><i data-i="mic"></i><span>Cargar</span></a>
   <a href="#/escanear" data-nav="escanear" class="bn-item bn-main"><span class="bn-fab"><i data-i="scan"></i></span><span>Escanear</span></a>
   <a href="#/inventario" data-nav="inventario" class="bn-item"><i data-i="box"></i><span>Inventario</span></a>
-  <button type="button" class="bn-item" id="moreBtn" data-nav-more><i data-i="grid"></i><span>Más</span></button>
+  <button type="button" class="bn-item" id="moreBtn" data-nav-more><i data-i="grid"></i><span>Más</span><span class="nav-dot" id="moreOrders" hidden></span></button>
  </nav>
 </div>
 
@@ -909,6 +934,7 @@
  <div class="sheet-handle"></div>
  <div class="sheet-grid">
   <a href="#/precios" class="sheet-item price-only"><i data-i="cash"></i>Precios</a>
+  <a href="#/pedidos" class="sheet-item shop-only"><i data-i="send"></i>Pedidos<span class="nav-pill" id="sheetOrders" hidden></span></a>
   <a href="#/tienda" class="sheet-item shop-only"><i data-i="store"></i>Mi tienda</a>
   <a href="#/etiquetas" class="sheet-item"><i data-i="tag"></i>Etiquetas</a>
   <a href="#/clientes" class="sheet-item"><i data-i="users"></i>Clientes</a>

@@ -51,8 +51,9 @@ const VIEWS = {
   precios: ['Consultar precio', 'Escaneá o buscá un producto y mirá cuánto sale'],
   ayuda: ['Ayuda', 'Manual de uso paso a paso'],
   tienda: ['Mi tienda', 'Cómo se ve tu tienda online'],
+  pedidos: ['Pedidos de la tienda', 'Pedidos, visitas y consultas de tu tienda online'],
 };
-const MORE_VIEWS = ['tienda', 'precios', 'etiquetas', 'historial', 'datos', 'cuenta', 'clientes', 'reportes', 'kiosco', 'ayuda'];
+const MORE_VIEWS = ['pedidos', 'tienda', 'precios', 'etiquetas', 'historial', 'datos', 'cuenta', 'clientes', 'reportes', 'kiosco', 'ayuda'];
 // Solo la dueña: el historial y los reportes (los empleados ni siquiera los descargan).
 const OWNER_VIEWS = ['historial', 'reportes'];
 let currentView = 'panel';
@@ -70,7 +71,7 @@ function route() {
   // Sin precios activados, la consulta de precios no existe.
   if (view === 'precios' && !S.pricesOn()) { view = 'panel'; history.replaceState(null, '', '#/panel'); }
   // Mi tienda: solo el dueño con el plan Tienda.
-  if (view === 'tienda' && !shopOn()) { toast(cloud.getSession() ? 'Mi tienda es del plan Tienda. Pedilo desde Cuenta.' : 'Para tener tienda online, ingresá con tu cuenta.', 'warn'); view = 'panel'; history.replaceState(null, '', '#/panel'); }
+  if ((view === 'tienda' || view === 'pedidos') && !shopOn()) { toast(cloud.getSession() ? 'Mi tienda es del plan Tienda. Pedilo desde Cuenta.' : 'Para tener tienda online, ingresá con tu cuenta.', 'warn'); view = 'panel'; history.replaceState(null, '', '#/panel'); }
   if (currentView === 'tienda' && view !== 'tienda' && msDirty) toast('Quedaron cambios sin guardar en Mi tienda.', 'warn');
   showView(view, new URLSearchParams(query || ''));
 }
@@ -107,6 +108,7 @@ const onEnter = {
   datos: renderStorageInfo,
   cuenta: renderAccount,
   tienda: renderMyStore,
+  pedidos: () => renderOrdersView(),
   clientes: renderContacts,
   reportes: renderReports,
   kiosco: enterKiosk,
@@ -1881,7 +1883,7 @@ function initShopEdit() {
 // =========================================================
 // Mi tienda (plan Tienda, solo el dueño): cómo se ve la tienda online
 // =========================================================
-const THEME_ACCENT = { clasico: '#16171a', urbano: '#111111', boutique: '#8c4f5d', recreo: '#ff6b35' };
+const THEME_ACCENT = { clasico: '#16171a', urbano: '#111111', boutique: '#8c4f5d', recreo: '#ff6b35', noche: '#c9a96e', natural: '#5b7553', deportivo: '#0d1117', mayorista: '#1d4ed8' };
 const BENEFIT_HINTS = [['truck', 'Ej.: Envíos a todo el país'], ['box', 'Ej.: Venta por mayor y menor'], ['card', 'Ej.: Todos los medios de pago'], ['chat', 'Ej.: Atención por WhatsApp']];
 const SOCIAL_BASE = { instagram: 'https://instagram.com/', tiktok: 'https://www.tiktok.com/@', facebook: 'https://facebook.com/' };
 let msDirty = false, msBusy = false, msThemeValue = 'clasico';
@@ -2137,6 +2139,214 @@ function initMyStore() {
   });
   byId('msHeroFile').addEventListener('change', e => { const f = [...(e.target.files || [])]; e.target.value = ''; msUpload('hero', f); });
   addEventListener('beforeunload', e => { if (msDirty && currentView === 'tienda') { e.preventDefault(); e.returnValue = ''; } });
+}
+
+// =========================================================
+// Pedidos de la tienda y estadísticas (plan Tienda, solo el dueño)
+// Los pedidos llegan desde la tienda online (sv_order_add) y nunca tocan el stock solos:
+// "Hacer la venta" abre el remito con todo cargado y descuenta al guardar o enviar.
+// =========================================================
+const od = { list: null, filter: 'new', days: 30, stats: null, err: '', loading: false };
+const ORDER_STATUS = { new: ['Pendiente', 'badge-warn'], done: ['Vendido', 'badge-success'], cancelled: ['Cancelado', ''] };
+const odToken = () => cloud.getSession()?.token;
+
+// Aviso en el menú: cantidad de pedidos pendientes (viene con cada sincronización, cada minuto).
+let lastOrdersNew = null;
+function renderOrdersBadge() {
+  const n = shopOn() ? Number(cloud.account()?.orders_new) || 0 : 0;
+  for (const id of ['navOrders', 'sheetOrders']) { byId(id).hidden = !n; byId(id).textContent = n > 99 ? '99+' : n; }
+  byId('moreOrders').hidden = !n;
+  if (lastOrdersNew !== null && n > lastOrdersNew) {
+    const k = n - lastOrdersNew;
+    toast(k === 1 ? 'Llegó un pedido nuevo de tu tienda' : `Llegaron ${k} pedidos nuevos de tu tienda`, { actionLabel: 'Ver', duration: 8000, action: () => { location.hash = '#/pedidos'; } });
+    if (currentView === 'pedidos') renderOrdersView(true);
+  }
+  lastOrdersNew = n;
+}
+
+async function renderOrdersView(force = false) {
+  if (!shopOn()) return;
+  segmented(byId('odRange'), String(od.days));
+  segmented(byId('odFilter'), od.filter);
+  if (od.list) { renderOrderList(); renderStoreStats(); }
+  if (od.loading || (!force && od.list && Date.now() - od.at < 20000)) return;
+  od.loading = true;
+  if (!od.list) { byId('odList').innerHTML = '<p class="muted small">Cargando pedidos…</p>'; byId('odChart').innerHTML = ''; }
+  try {
+    const [o, st] = await Promise.all([
+      cloud.rpc('sv_orders_list', { p_token: odToken() }),
+      cloud.rpc('sv_store_stats_get', { p_token: odToken(), p_days: od.days }),
+    ]);
+    od.list = o.orders || []; od.stats = st; od.err = ''; od.at = Date.now();
+    cloud.applyAccount(o.account);
+  } catch (e) {
+    od.err = e.code === 'schema_missing' ? 'Falta actualizar la base de datos: corré supabase/schema.sql en Supabase.' : e.message;
+  } finally { od.loading = false; }
+  renderOrderList(); renderStoreStats();
+}
+
+const orderTotal = o => Object.entries(o.totals || {}).map(([c, n]) => moneyIn(n, c)).join(' + ');
+const orderItem = l => S.findById(l.id) || S.findByCode(l.sku);
+const qtyWords = l => `${fmt(l.qty)} ${l.mode === 'dozen' ? (l.qty === 1 ? 'docena' : 'docenas') : l.qty === 1 ? 'unidad' : 'unidades'}`;
+function renderOrderList() {
+  const box = byId('odList');
+  if (od.err && !od.list) { box.innerHTML = `<div class="notice warn">${icon('alert')}<span>${esc(od.err)}</span></div>`; return; }
+  const all = od.list || [], list = od.filter === 'all' ? all : all.filter(o => o.status === od.filter);
+  const counts = { new: 0, done: 0, cancelled: 0 };
+  for (const o of all) counts[o.status]++;
+  byId('odFilter').querySelectorAll('[data-v]').forEach(b => {
+    const n = b.dataset.v === 'all' ? all.length : counts[b.dataset.v];
+    b.innerHTML = `${{ new: 'Pendientes', done: 'Vendidos', cancelled: 'Cancelados', all: 'Todos' }[b.dataset.v]}${n ? ` <span class="od-n">${fmt(n)}</span>` : ''}`;
+  });
+  if (!list.length) {
+    box.innerHTML = od.filter === 'new'
+      ? emptyState('send', 'No hay pedidos pendientes', 'Cuando alguien arme un pedido en tu tienda y lo mande por WhatsApp, también aparece acá.')
+      : emptyState('send', 'Nada por acá', 'No hay pedidos con este filtro.');
+    return;
+  }
+  box.innerHTML = list.map(o => {
+    const [label, cls] = ORDER_STATUS[o.status] || ORDER_STATUS.new;
+    const rem = o.remito_id && state.extra.remitos.find(r => r.id === o.remito_id);
+    const lines = o.lines.map(l => {
+      const it = orderItem(l), short = o.status === 'new' && (!it || it.units < l.units);
+      return `<li class="${short ? 'is-short' : ''}"><span class="od-qty">${esc(qtyWords(l))}</span><span class="grow"><b>${esc(it ? productName(it) || it.sku : l.title || l.sku)}</b><small class="muted"> · ${esc(l.sku)}</small>
+        ${short ? `<small class="od-warn">${icon('alert', 'sm')}${it ? `Hay ${esc(stockWords(it, it.units))}` : 'Ya no está en el inventario'}</small>` : ''}</span>${l.amount ? `<span class="od-amt">${moneyIn(l.amount, l.cur)}</span>` : ''}</li>`;
+    }).join('');
+    const total = orderTotal(o);
+    return `<article class="od-card is-${o.status}" data-order="${esc(o.id)}">
+      <header><strong>N.º ${fmt(o.number)}</strong><span class="grow">${esc(o.name || 'Sin nombre')}</span><span class="badge ${cls}">${label}</span></header>
+      <p class="od-when muted small">${esc(relTime(o.created_at))} · ${new Date(o.created_at).toLocaleString('es-AR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>
+      <ul class="od-lines">${lines}</ul>
+      ${total ? `<p class="od-total">Total estimado <b>${total}</b></p>` : ''}
+      ${o.note ? `<p class="od-note">${icon('info', 'sm')}<span>${esc(o.note)}</span></p>` : ''}
+      <div class="od-actions">${o.status === 'new'
+        ? `<button class="btn btn-primary btn-sm" type="button" data-od="sale">${icon('cash', 'sm')}Hacer la venta</button><button class="btn btn-ghost btn-sm" type="button" data-od="cancel">${icon('x', 'sm')}Cancelar</button>`
+        : `${rem ? `<button class="btn btn-ghost btn-sm" type="button" data-open-remito="${esc(rem.id)}">${icon('file', 'sm')}${esc(S.remitoCode(rem))}</button>` : ''}<button class="btn btn-ghost btn-sm" type="button" data-od="reopen">${icon('undo', 'sm')}Volver a pendiente</button>`}</div>
+    </article>`;
+  }).join('');
+}
+
+async function setOrderStatus(id, status, remitoId = null, quiet = false) {
+  try {
+    const r = await cloud.rpc('sv_order_set', { p_token: odToken(), p_id: id, p_status: status, p_remito: remitoId });
+    const o = od.list?.find(x => x.id === id);
+    if (o) Object.assign(o, { status, remito_id: status === 'done' ? remitoId || o.remito_id : status === 'new' ? null : o.remito_id });
+    cloud.applyAccount(r.account);
+    if (currentView === 'pedidos') renderOrderList();
+    if (!quiet) toast(status === 'cancelled' ? 'Pedido cancelado' : status === 'new' ? 'El pedido volvió a pendientes' : 'Pedido marcado como vendido');
+  } catch (e) { toast(`No se pudo actualizar el pedido: ${e.message}`, 'error'); }
+}
+
+// Abre el remito/venta con el pedido cargado: cliente, productos, cantidades y el precio que mostró la tienda.
+async function orderToSale(o) {
+  const rows = o.lines.map(l => ({ l, it: orderItem(l) }));
+  const gone = rows.filter(r => !r.it), short = rows.filter(r => r.it && r.it.units < r.l.units);
+  if (gone.length === rows.length) { toast('Ningún producto del pedido está en el inventario.', 'error'); return; }
+  if (gone.length || short.length) {
+    const names = [...gone.map(r => `${r.l.sku} (ya no está)`), ...short.map(r => `${r.it.sku} (hay ${stockWords(r.it, r.it.units)})`)].join(', ');
+    const ok = await ask({ title: 'No alcanza para todo el pedido', message: `${names}.\nPodés vender lo que hay (esos productos van con lo que queda en stock) o cargar stock primero.`, confirm: 'Vender lo que hay' });
+    if (!ok) return;
+  }
+  const cur = saleCur('venta');
+  const moves = rows.filter(r => r.it).map(({ l, it }) => {
+    const units = Math.min(l.units, Math.max(0, it.units));
+    const sp = salePrice(it, 'venta'), per = sp?.per || newPricePer(it);
+    let price = l.price && l.cur === cur ? l.price : null;
+    if (price && l.per && l.per !== per) price = l.per === 'dozen' ? price / 12 : price * 12;
+    return { sku: it.sku, units, ...(price ? { price: round2(price) } : {}) };
+  }).filter(m => m.units > 0);
+  if (!moves.length) { toast('No hay stock de ninguno de los productos del pedido.', 'error'); return; }
+  openRemito({ kind: 'salida', moves, contactName: o.name, priced: true, order: { id: o.id, number: o.number } });
+  byId('rmNote').value = `Pedido N.º ${o.number} de la tienda${o.note ? ` · ${o.note}` : ''}`;
+}
+
+function onOrdersClick(e) {
+  const rv = e.target.closest('[data-open-remito]');
+  if (rv) { openRemitoView(rv.dataset.openRemito); return; }
+  const b = e.target.closest('[data-od]'), card = e.target.closest('[data-order]');
+  if (!b || !card) return;
+  const o = od.list?.find(x => x.id === card.dataset.order);
+  if (!o) return;
+  if (b.dataset.od === 'sale') orderToSale(o);
+  else if (b.dataset.od === 'cancel') ask({ title: `¿Cancelar el pedido N.º ${o.number}?`, message: 'No se toca el stock. Lo podés volver a pendientes después.', confirm: 'Cancelar pedido', cancel: 'Volver', danger: true }).then(ok => ok && setOrderStatus(o.id, 'cancelled'));
+  else if (b.dataset.od === 'reopen') setOrderStatus(o.id, 'new');
+}
+
+// ---------- Estadísticas ----------
+const dayKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function statsSeries() {
+  const rows = new Map((od.stats?.days || []).map(r => [r.day, r]));
+  const from = od.stats?.from ? new Date(`${od.stats.from}T12:00:00`) : new Date(Date.now() - (od.days - 1) * 864e5);
+  const days = [];
+  for (let k = 0; k < od.days; k++) {
+    const d = new Date(from); d.setDate(from.getDate() + k);
+    const r = rows.get(dayKey(d)) || {};
+    days.push({ d, visits: r.visits || 0, views: r.views || 0, wa: r.wa || 0, orders: r.orders || 0, items: r.items || {} });
+  }
+  // 90 días: por semana, así cada barra se puede tocar en el celular.
+  if (od.days <= 30) return { unit: 'día', bars: days.map(x => ({ ...x, label: x.d.toLocaleDateString('es-AR', { weekday: 'short', day: 'numeric', month: 'numeric' }), short: String(x.d.getDate()) })), days };
+  const bars = [];
+  for (let k = 0; k < days.length; k += 7) {
+    const w = days.slice(k, k + 7);
+    bars.push({ d: w[0].d, visits: w.reduce((s, x) => s + x.visits, 0), label: `Semana del ${w[0].d.toLocaleDateString('es-AR', { day: 'numeric', month: 'short' })}`, short: w[0].d.toLocaleDateString('es-AR', { day: 'numeric', month: 'numeric' }) });
+  }
+  return { unit: 'semana', bars, days };
+}
+const niceMax = n => { if (n <= 5) return 5; const p = 10 ** Math.floor(Math.log10(n)), f = n / p; return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p; };
+function renderStoreStats() {
+  if (!od.stats) { byId('odKpis').innerHTML = ''; return; }
+  const { unit, bars, days } = statsSeries();
+  const sum = k => days.reduce((s, x) => s + x[k], 0);
+  const visits = sum('visits'), views = sum('views'), wa = sum('wa'), orders = sum('orders');
+  const pct = (a, b) => (b ? `${fmt((a / b) * 100, 1)} % de las visitas` : '—');
+  const kpi = (label, v, foot) => `<div class="kpi"><div class="kpi-top"><span class="kpi-label">${label}</span></div><div class="kpi-value">${fmt(v)}</div><div class="kpi-foot">${foot}</div></div>`;
+  byId('odKpis').innerHTML = kpi('Visitas', visits, `${fmt(visits / od.days, 1)} por día`) + kpi('Productos vistos', views, visits ? `${fmt(views / visits, 1)} por visita` : '—')
+    + kpi('Consultas por WhatsApp', wa, pct(wa, visits)) + kpi('Pedidos', orders, pct(orders, visits));
+  byId('odChartSub').textContent = `Por ${unit} · últimos ${od.days} días`;
+  // Columnas: una sola serie (visitas). Tocá o pasá el mouse para ver el número; la tabla tiene todo.
+  const max = niceMax(Math.max(1, ...bars.map(b => b.visits))), top = bars.reduce((a, b) => (b.visits > a.visits ? b : a), bars[0]);
+  const every = Math.ceil(bars.length / 8);
+  byId('odChart').innerHTML = `<div class="odc" role="img" aria-label="Visitas por ${unit}: ${fmt(visits)} en total, máximo ${fmt(top.visits)} (${esc(top.label)})">
+      <div class="odc-y" aria-hidden="true"><span>${fmt(max)}</span><span>${fmt(max / 2)}</span><span>0</span></div>
+      <div class="odc-plot"><i class="odc-grid" style="bottom:50%"></i><i class="odc-grid" style="bottom:100%"></i>
+        <div class="odc-bars" style="--n:${bars.length}">${bars.map((b, k) => `<button type="button" class="odc-col" data-k="${k}" aria-label="${esc(b.label)}: ${fmt(b.visits)} visitas">
+          <i class="odc-bar" style="height:${(b.visits / max) * 100}%"></i>${b === top && b.visits ? `<b class="odc-top" style="bottom:${(b.visits / max) * 100}%">${fmt(b.visits)}</b>` : ''}</button>`).join('')}</div>
+        <div class="odc-tip" hidden></div>
+      </div>
+      <div class="odc-x" aria-hidden="true" style="--n:${bars.length}">${bars.map((b, k) => `<span>${k % every === 0 ? esc(b.short) : ''}</span>`).join('')}</div>
+    </div>`;
+  const tip = byId('odChart').querySelector('.odc-tip');
+  const show = col => {
+    const b = bars[Number(col.dataset.k)];
+    tip.replaceChildren(Object.assign(document.createElement('b'), { textContent: `${fmt(b.visits)} visita${b.visits === 1 ? '' : 's'}` }), Object.assign(document.createElement('span'), { textContent: b.label }));
+    tip.hidden = false;
+    const pr = col.parentElement.getBoundingClientRect(), cr = col.getBoundingClientRect();
+    tip.style.left = `${Math.min(Math.max(cr.left - pr.left + cr.width / 2, 60), pr.width - 60)}px`;
+  };
+  byId('odChart').querySelectorAll('.odc-col').forEach(c => {
+    c.addEventListener('pointerenter', () => show(c));
+    c.addEventListener('focus', () => show(c));
+    c.addEventListener('click', () => show(c));
+  });
+  byId('odChart').querySelector('.odc-plot').addEventListener('pointerleave', () => { tip.hidden = true; });
+  byId('odTable').innerHTML = `<div class="table-wrap"><table class="table"><thead><tr><th>${unit === 'día' ? 'Día' : 'Semana'}</th><th class="num">Visitas</th></tr></thead><tbody>${[...bars].reverse().map(b => `<tr><td>${esc(b.label)}</td><td class="num">${fmt(b.visits)}</td></tr>`).join('')}</tbody></table></div>`;
+  // Productos más vistos en el período.
+  const seenBy = {};
+  for (const x of days) for (const [id, n] of Object.entries(x.items)) seenBy[id] = (seenBy[id] || 0) + n;
+  const topItems = Object.entries(seenBy).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const tmax = topItems[0]?.[1] || 1;
+  byId('odTop').innerHTML = topItems.length ? `<ol class="od-top">${topItems.map(([id, n]) => {
+    const it = S.findById(id);
+    return `<li><span class="grow"><b>${esc(it ? productName(it) || it.sku : 'Producto borrado')}</b>${it ? `<small class="muted"> · ${esc(it.sku)}</small>` : ''}<i class="od-meter"><i style="width:${(n / tmax) * 100}%"></i></i></span><span class="od-amt">${fmt(n)}</span></li>`;
+  }).join('')}</ol>` : '<p class="muted small">Todavía no hay datos. Compartí el link de tu tienda para empezar a recibir visitas.</p>';
+}
+
+function initOrders() {
+  onSegment(byId('odRange'), v => { od.days = Number(v) || 30; renderOrdersView(true); });
+  onSegment(byId('odFilter'), v => { od.filter = v; segmented(byId('odFilter'), v); renderOrderList(); });
+  byId('odReload').onclick = () => renderOrdersView(true);
+  byId('odList').addEventListener('click', onOrdersClick);
+  renderOrdersBadge();
 }
 
 // Acciones masivas
@@ -3098,16 +3308,19 @@ function endScanSession(remito) {
 
 let pendingRemito = null;
 // priced: con precios (venta si es salida, compra si es entrada). Se puede cambiar dentro del diálogo.
-function openRemito({ kind, moves, contactName = '', finish = null, priced = null }) {
+// order: { id, number } cuando la venta sale de un pedido de la tienda (el stock se descuenta al guardar o enviar).
+function openRemito({ kind, moves, contactName = '', finish = null, priced = null, order = null }) {
   if (!moves.length) return toast('No hay productos para el remito.', 'warn');
   const pk = kind === 'entrada' ? 'compra' : 'venta';
   // Cada línea arranca con el precio guardado del producto; se puede cambiar solo para este comprobante.
   // Venta con cobro en pesos: cada línea arranca con el precio en pesos (fijo o dólares × blue) y se puede corregir.
   const cur = saleCur(pk), fx = cur !== S.currency() ? S.fxNow() : null;
-  const lines = linesFromMoves(moves).map(l => { const it = S.findByCode(l.sku), p = salePrice(it, pk); return { ...l, per: p?.per || newPricePer(it), price: l.price ?? p?.price ?? null, stored: p?.price ?? null }; });
+  // En un pedido, el precio que mostró la tienda (puede ser de oferta) no se ofrece guardar como precio fijo.
+  const lines = linesFromMoves(moves).map(l => { const it = S.findByCode(l.sku), p = salePrice(it, pk); return { ...l, per: p?.per || newPricePer(it), price: l.price ?? p?.price ?? null, stored: order && l.price != null ? l.price : p?.price ?? null }; });
   // Venta sin confirmar: el stock se descuenta al guardar o enviar el comprobante.
   const cart = finish && kind === 'salida' && cartPending().length > 0;
   pendingRemito = { kind, pk, cur, fx, lines, cart, entryIds: moves.map(m => m.entryId).filter(Boolean), created: null, finish, discount: 0, payment: '',
+    order: order ? { ...order, applied: false } : null,
     priced: S.pricesOn() && (priced ?? (kind === 'entrada' ? prefs.buyIn : prefs.saleOut)) };
   byId('rmTitle').textContent = finish ? `Terminar ${finish.name}` : kind === 'entrada' ? 'Remito de entrada' : 'Remito de salida';
   byId('rmSub').textContent = `Comprobante ${S.remitoCode({ number: state.extra.remitoSeq + 1 })} · ${new Date().toLocaleDateString('es-AR')}`;
@@ -3166,8 +3379,8 @@ function renderScanDate() {
 }
 function renderRemitoLines() {
   const r = pendingRemito, priced = r.priced && S.pricesOn(), units = r.lines.reduce((s, l) => s + l.units, 0);
-  byId('rmFinish').hidden = !r.finish && !priced;
-  byId('rmFinish').innerHTML = `${icon('check')}${r.cart ? `Confirmar ${r.pk} sin enviar` : priced ? `Guardar ${r.pk} sin enviar` : 'Terminar sin remito'}`;
+  byId('rmFinish').hidden = !r.finish && !priced && !r.order;
+  byId('rmFinish').innerHTML = `${icon('check')}${r.cart ? `Confirmar ${r.pk} sin enviar` : priced ? `Guardar ${r.pk} sin enviar` : r.order ? 'Guardar remito sin enviar' : 'Terminar sin remito'}`;
   const serialNote = l => (l.serials.length ? `<div class="small muted">${l.serials.length} etiqueta${l.serials.length === 1 ? '' : 's'} numerada${l.serials.length === 1 ? '' : 's'}</div>` : '');
   byId('rmLines').innerHTML = priced
     ? `<div class="table-wrap"><table class="table rm-priced"><thead><tr><th>Código</th><th>Producto</th><th class="num">Cantidad</th><th class="num">Precio</th><th class="num">Importe</th></tr></thead><tbody>
@@ -3193,8 +3406,9 @@ function renderRemitoLines() {
 function updateRemitoTotals() {
   const r = pendingRemito, priced = r?.priced && S.pricesOn();
   const finishSummary = f => `<b>${fmt(f.reads)} lectura${f.reads === 1 ? '' : 's'}</b> · ${fmt(f.units)} unidades de ${fmt(f.products)} producto${f.products === 1 ? '' : 's'}`;
+  const orderNote = r.order && !r.order.applied ? `<b>Pedido N.º ${fmt(r.order.number)} de la tienda.</b> Todavía no se descontó nada: <b>al guardar o enviar</b> se descuenta del stock.` : '';
   if (!priced) {
-    byId('rmSummary').innerHTML = r.finish ? `<div class="mode-banner ${r.kind === 'entrada' ? 'success' : 'danger'}">${icon(r.kind === 'entrada' ? 'arrow-in' : 'arrow-out')}<span>${finishSummary(r.finish)}. El stock ya está ${r.kind === 'entrada' ? 'sumado' : 'descontado'}; ahora elegí si querés el remito.</span></div>` : '';
+    byId('rmSummary').innerHTML = orderNote ? `<div class="mode-banner danger">${icon('send')}<span>${orderNote}</span></div>` : r.finish ? `<div class="mode-banner ${r.kind === 'entrada' ? 'success' : 'danger'}">${icon(r.kind === 'entrada' ? 'arrow-in' : 'arrow-out')}<span>${finishSummary(r.finish)}. El stock ya está ${r.kind === 'entrada' ? 'sumado' : 'descontado'}; ahora elegí si querés el remito.</span></div>` : '';
     return;
   }
   let sub = 0, missing = 0, changed = 0;
@@ -3213,7 +3427,7 @@ function updateRemitoTotals() {
   byId('rmTotal').textContent = m(total);
   byId('rmPriceWarn').innerHTML = missing ? `<div class="notice warn">${icon('alert')}<span>${missing === 1 ? 'Un producto no tiene' : `${missing} productos no tienen`} ${r.pk === 'compra' ? 'costo' : 'precio'}: escribilo en la tabla o se registra en $ 0.</span></div>` : '';
   byId('rmSavePricesWrap').hidden = !changed || !canManage();
-  byId('rmSummary').innerHTML = `<div class="mode-banner ${r.kind === 'entrada' ? 'success' : 'danger'}">${icon('cash')}<span>${r.finish ? `${finishSummary(r.finish)} · ` : ''}<b>${cap(r.pk)} por ${m(total)}</b>${usd}. ${r.cart ? 'Todavía no se descontó nada: <b>al confirmar</b> (guardar o enviar) se descuenta del stock.' : r.finish ? `El stock ya está ${r.kind === 'entrada' ? 'sumado' : 'descontado'}.` : ''}</span></div>`;
+  byId('rmSummary').innerHTML = `<div class="mode-banner ${r.kind === 'entrada' ? 'success' : 'danger'}">${icon('cash')}<span>${r.finish ? `${finishSummary(r.finish)} · ` : ''}<b>${cap(r.pk)} por ${m(total)}</b>${usd}. ${orderNote ? orderNote.replace(/^<b>[^<]*<\/b> /, '') : r.cart ? 'Todavía no se descontó nada: <b>al confirmar</b> (guardar o enviar) se descuenta del stock.' : r.finish ? `El stock ya está ${r.kind === 'entrada' ? 'sumado' : 'descontado'}.` : ''}</span></div>`;
 }
 // Confirma la venta: descuenta del stock todo lo reservado. Primero controla que alcance todo; si algo cambió
 // (por ejemplo otra persona vendió lo mismo), no descuenta nada y avisa.
@@ -3247,6 +3461,7 @@ function ensureRemito() {
   const phone = txt(byId('rmPhone').value);
   if (phone && !waNumber(phone)) { toast('Revisá el WhatsApp: escribilo con característica, por ejemplo 11 2345 6789.', 'error'); byId('rmPhone').focus(); return null; }
   if (pr.cart && !commitCart(pr)) return null;
+  if (pr.order && !commitOrder(pr)) return null;
   // Venta/compra solo si hay precios activados y al menos un precio; si no, es un remito común.
   const sale = pr.priced && S.pricesOn() && pr.lines.some(l => l.price) ? { discount: pr.discount, payment: pr.payment } : null;
   const lines = pr.lines.map(({ stored, price, per, ...l }) => (sale ? { ...l, price, per } : l));
@@ -3256,6 +3471,7 @@ function ensureRemito() {
   const r = S.createRemito({ kind: pr.kind, contact, lines, note: byId('rmNote').value, entryIds: pr.entryIds, sale, currency: pr.cur, fx: pr.fx, at: pr.at || null, phone, blue: S.blueNow() });
   if (!r.ok) { toast(r.error, 'error'); return null; }
   pr.created = r.remito;
+  if (pr.order) setOrderStatus(pr.order.id, 'done', r.remito.id, true);
   if (sale && canManage() && byId('rmSavePrices')?.checked && !byId('rmSavePricesWrap').hidden) {
     const field = pr.pk === 'compra' ? 'cost' : pr.cur !== S.currency() ? 'priceArs' : 'price';
     const n = S.setItemPrices(pr.lines.filter(l => l.price && l.price !== l.stored).map(l => ({ sku: l.sku, value: l.price, per: l.per })), field);
@@ -3263,14 +3479,34 @@ function ensureRemito() {
   }
   return r.remito;
 }
+// Pedido de la tienda: descuenta todo del stock recién al confirmar. Si algo no alcanza, no descuenta nada.
+function commitOrder(pr) {
+  if (pr.order.applied) return true;
+  for (const l of pr.lines) {
+    const it = S.findByCode(l.sku);
+    if (!it) { toast(`${l.sku} ya no está en el inventario. Sacalo del pedido o volvé a cargarlo.`, 'error'); return false; }
+    if (it.units < l.units) { toast(`Stock insuficiente de ${it.sku}: hay ${stockWords(it, it.units)} y el pedido lleva ${stockWords(it, l.units)}.`, 'error'); return false; }
+  }
+  const contact = resolveContact(byId('rmContact').value, 'restar'), ids = [];
+  for (const l of pr.lines) {
+    const it = S.findByCode(l.sku);
+    const r = S.applyMovement({ sku: it.sku, qty: l.units, unit: it.unitName === 'unidades' ? 'unit' : S.inputUnitFor(it), stockType: prefs.task, operation: 'restar',
+      source: `Pedido N.º ${pr.order.number} de la tienda`, keepDisplay: true, contact });
+    if (!r.ok) { toast(r.error, 'error'); break; }
+    ids.push(r.entryId);
+  }
+  pr.entryIds = ids;
+  pr.order.applied = true;
+  return ids.length > 0;
+}
 // Guardar la venta (o terminar sin remito) sin mandar ni descargar el PDF.
 function finishWithoutSending() {
   const pr = pendingRemito;
   if (!pr) return;
   const sale = pr.priced && S.pricesOn();
   if (!sale && pr.cart && !commitCart(pr)) return;
-  const rem = sale ? ensureRemito() : pr.created;
-  if (sale && !rem) return;
+  const rem = sale || pr.order ? ensureRemito() : pr.created;
+  if ((sale || pr.order) && !rem) return;
   if (pr.finish) endScanSession(rem);
   else if (rem) toast(`${S.remitoCode(rem)} guardado${rem.priced ? ` · ${remMoney(rem, rem.total)}` : ''}`);
   byId('remitoDialog').close();
@@ -3907,6 +4143,8 @@ function renderAll() {
   if (currentView === 'cargar') updateFormNotice();
   if (currentView === 'clientes') renderContacts();
   if (currentView === 'reportes') renderReports();
+  if (currentView === 'pedidos' && od.list) { renderOrderList(); renderStoreStats(); } // stock y nombres al día
+  if (currentView === 'tienda' && !msDirty) renderMyStore(); // datos que llegaron de la nube (sin pisar cambios a medio hacer)
   renderDatalists();
   if (byId('productDialog').open) renderProductHistory();
   if (maPick) renderMaHint(); // fila del producto elegido en Escanear: con los datos actuales (stock, docena/unidad)
@@ -4124,6 +4362,7 @@ function bindEvents() {
   byId('eLabel').onclick = () => { byId('editDialog').close(); labelsFor([editingId]); };
   initShopEdit();
   initMyStore();
+  initOrders();
   document.addEventListener('click', async e => {
     const b = e.target.closest('[data-store-copy]');
     if (!b) return;
@@ -4532,7 +4771,7 @@ function init() {
   cloud.setHooks({
     conflict: askConflict,
     sessionLost: () => { toast('Tu sesión venció o tu cuenta fue deshabilitada. Ingresá de nuevo.', 'warn'); rerenderAuth(); },
-    account: () => { renderAll(); document.body.classList.toggle('shop-on', shopOn()); if (currentView === 'cuenta') renderAccount(); if (currentView === 'tienda') renderMsTop(); if (shopEdit && byId('editDialog').open) renderPhotos(); warnPlanOnce(); },
+    account: () => { renderAll(); document.body.classList.toggle('shop-on', shopOn()); renderOrdersBadge(); if (currentView === 'cuenta') renderAccount(); if (currentView === 'tienda') renderMsTop(); if (shopEdit && byId('editDialog').open) renderPhotos(); warnPlanOnce(); },
   });
   cloud.onStatus(st => { renderSync(st); if (currentView === 'datos') renderStorageInfo(); });
   renderSync();

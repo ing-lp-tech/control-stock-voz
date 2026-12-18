@@ -63,11 +63,11 @@ a { color: inherit; }
 @media (min-width: 900px) { .st-logo { height: 46px; } }
 
 /* Logo centrado (Urbano y Boutique): menú a la izquierda, logo al medio, búsqueda y pedido a la derecha. */
-.theme-urbano .st-header-in, .theme-boutique .st-header-in { display: grid; gap: 4px; grid-template-columns: minmax(88px, 1fr) minmax(0, max-content) minmax(88px, 1fr); }
-.theme-urbano .st-menu-btn, .theme-boutique .st-menu-btn { grid-area: 1 / 1; justify-self: start; }
-.theme-urbano .st-brand, .theme-boutique .st-brand { grid-area: 1 / 2; justify-content: center; text-align: center; }
-.theme-urbano .st-header-actions, .theme-boutique .st-header-actions { grid-area: 1 / 3; justify-self: end; }
-.theme-urbano .st-nav, .theme-boutique .st-nav { grid-row: 2; grid-column: 1 / -1; }
+.theme-urbano .st-header-in, .theme-boutique .st-header-in, .theme-noche .st-header-in { display: grid; gap: 4px; grid-template-columns: minmax(88px, 1fr) minmax(0, max-content) minmax(88px, 1fr); }
+.theme-urbano .st-menu-btn, .theme-boutique .st-menu-btn, .theme-noche .st-menu-btn { grid-area: 1 / 1; justify-self: start; }
+.theme-urbano .st-brand, .theme-boutique .st-brand, .theme-noche .st-brand { grid-area: 1 / 2; justify-content: center; text-align: center; }
+.theme-urbano .st-header-actions, .theme-boutique .st-header-actions, .theme-noche .st-header-actions { grid-area: 1 / 3; justify-self: end; }
+.theme-urbano .st-nav, .theme-boutique .st-nav, .theme-noche .st-nav { grid-row: 2; grid-column: 1 / -1; }
 
 /* ---------- Menú del celular ---------- */
 .st-drawer { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .4); }
@@ -150,6 +150,7 @@ a { color: inherit; }
 .st-card-body { display: flex; flex-direction: column; gap: 2px; padding: 10px 2px 0; }
 .st-card-brand { font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .st-card-title { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.st-card-sku { display: none; }
 .st-card-meta { font-size: 12px; color: var(--muted); }
 .st-card-meta em { font-style: normal; color: var(--sale); font-weight: 600; }
 .st-price { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; margin-top: 2px; }
@@ -242,6 +243,9 @@ a { color: inherit; }
 .st-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .st-field input, .st-field textarea { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); font-size: 16px; font-weight: 400; color: var(--text); resize: vertical; }
 .st-hint { margin: 0; font-size: 12.5px; color: var(--muted); }
+.st-done { display: grid; gap: 10px; justify-items: center; text-align: center; padding: 18px 8px 6px; }
+.st-done-n { display: inline-block; padding: 8px 18px; border-radius: var(--pill); background: var(--accent); color: var(--accent-ink); font-family: var(--font-brand); font-weight: var(--title-weight); font-size: 22px; }
+.st-done p { margin: 0; }
 
 /* ---------- Avisos y estados ---------- */
 .st-toast { position: fixed; left: 50%; bottom: calc(84px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; background: #16171a; color: #fff; padding: 10px 18px; border-radius: var(--pill); font-size: 14px; font-weight: 600; box-shadow: 0 8px 24px rgba(0, 0, 0, .25); animation: st-up .2s var(--ease); white-space: nowrap; }
@@ -479,3 +483,233 @@ body.theme-recreo { background-color: #fffaf0; background-image: radial-gradient
 .theme-recreo .st-footer h2 { color: var(--c3); }
 .theme-recreo .st-socials a { background: transparent; border: 2px solid #3d5480; }
 .theme-recreo .st-mark { display: block; overflow: hidden; font-size: clamp(48px, 16vw, 150px); font-weight: 800; color: var(--c1); text-shadow: 4px 4px 0 var(--c2); }
+
+/* =====================================================================
+   NOCHE (joyería, perfumería, lencería, fiesta): fondo oscuro, dorado,
+   letras con serifa en mayúscula espaciada y logo al centro.
+   En este estilo el logo tiene que ser claro.
+   ===================================================================== */
+.theme-noche {
+  --bg: #0f0e0d; --surface: #1a1816; --surface-2: #26231f; --text: #f3ede3; --muted: #a59d90; --line: #2f2b27;
+  --accent: #c9a96e; --accent-ink: #15120e; --sale: #e0715c; --new: #c9a96e;
+  --promo-bg: #c9a96e; --promo-ink: #15120e;
+  --radius: 2px; --radius-sm: 2px;
+  --font: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-brand: "Playfair Display", "Didot", Georgia, serif;
+  --brand-weight: 500; --brand-spacing: .08em; --brand-case: uppercase; --title-weight: 500;
+  --nav-case: uppercase; --nav-spacing: .22em;
+  color-scheme: dark;
+}
+.theme-noche .st-promo { font-weight: 600; letter-spacing: .24em; font-size: 10.5px; }
+.theme-noche .st-promo-track span::before { content: "◆"; font-size: 7px; vertical-align: 2px; }
+.theme-noche .st-header { border-bottom-color: #2f2b27; }
+.theme-noche .st-brand { font-size: clamp(18px, 5.6vw, 23px); }
+.theme-noche .st-nav-link, .theme-noche .st-drawer-panel > button, .theme-noche .st-drawer-panel > a { font-weight: 500; font-size: 11.5px; }
+@media (min-width: 900px) {
+  .theme-noche .st-header-in { padding-top: 16px; padding-bottom: 0; }
+  .theme-noche .st-brand { font-size: 34px; margin: 0; }
+  .theme-noche .st-nav { justify-content: center; padding: 6px 0 4px; }
+  .theme-noche .st-nav-link:hover, .theme-noche .st-nav-menu button:hover { background: none; color: var(--accent); }
+}
+.theme-noche .st-hero-text { align-items: center; text-align: center; padding: 22px 12px 6px; }
+.theme-noche .st-hero-text h2 { font-size: 26px; }
+.theme-noche .st-hero-text p { text-transform: uppercase; letter-spacing: .2em; font-size: 11px; }
+.theme-noche .st-hero-text .st-btn, .theme-noche .st-add { background: transparent; color: var(--accent); border: 1px solid var(--accent); text-transform: uppercase; letter-spacing: .2em; font-size: 11px; font-weight: 500; }
+.theme-noche .st-add:hover { background: var(--accent); color: var(--accent-ink); }
+@media (min-width: 720px) {
+  .theme-noche .st-hero.has-text .st-hero-text { align-items: center; text-align: center; background: linear-gradient(transparent, rgba(0, 0, 0, .75)); }
+  .theme-noche .st-hero.has-text .st-hero-text h2 { font-size: 48px; max-width: none; }
+  .theme-noche .st-hero.has-text .st-hero-text p { max-width: none; }
+  .theme-noche .st-hero.has-text .st-hero-text .st-btn { background: transparent; color: #f3ede3; border-color: #f3ede3; }
+}
+.theme-noche .st-benefits { background: var(--surface); border-top: 1px solid #3a3226; border-bottom: 1px solid #3a3226; }
+.theme-noche .st-benefits-in { text-align: center; }
+.theme-noche .st-benefit { flex-direction: column; gap: 8px; font-size: 10.5px; font-weight: 500; }
+.theme-noche .st-benefit svg { color: var(--accent); background: none; box-shadow: none; padding: 0; width: 28px; height: 28px; stroke-width: 1.2; }
+.theme-noche .st-catalog-head { flex-direction: column; align-items: center; text-align: center; gap: 12px; }
+.theme-noche .st-title-wrap { align-items: center; }
+.theme-noche .st-eyebrow { color: var(--accent); letter-spacing: .3em; display: flex; align-items: center; gap: 12px; }
+.theme-noche .st-eyebrow::before, .theme-noche .st-eyebrow::after { content: ""; width: 26px; height: 1px; background: currentColor; }
+.theme-noche .st-catalog-head h1 { font-size: 26px; }
+@media (min-width: 720px) { .theme-noche .st-catalog-head h1 { font-size: 38px; } }
+.theme-noche .st-select { max-width: 70%; font-size: 13px; background: var(--surface); }
+.theme-noche .st-count { text-align: center; }
+.theme-noche .st-chips { gap: 4px; border-bottom: 1px solid var(--line); padding-bottom: 0; margin-bottom: 6px; }
+.theme-noche .st-chips > :first-child { margin-left: auto; }
+.theme-noche .st-chips > :last-child { margin-right: auto; }
+.theme-noche .st-chip { border: 0; background: none; border-radius: 0; height: 40px; padding: 0 10px; font-size: 11px; font-weight: 500; box-shadow: inset 0 -2px 0 transparent; color: var(--muted); }
+.theme-noche .st-chip.is-on { background: none; color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+.theme-noche .st-card-body { align-items: center; text-align: center; padding-top: 12px; }
+.theme-noche .st-card-title { font-size: 12.5px; font-weight: 500; text-transform: uppercase; letter-spacing: .14em; }
+.theme-noche .st-card-brand { color: var(--accent); letter-spacing: .24em; font-weight: 500; font-size: 10px; }
+.theme-noche .st-price { justify-content: center; }
+.theme-noche .st-price b { font-family: var(--font-brand); font-weight: 500; font-size: 17px; color: var(--accent); }
+.theme-noche .st-badge { border-radius: 0; box-shadow: none; letter-spacing: .18em; font-size: 9.5px; font-weight: 600; padding: 4px 8px; background: var(--accent); color: var(--accent-ink); }
+.theme-noche .st-badge.is-sale { background: var(--sale); color: #fff; }
+.theme-noche .st-badge.is-out { background: #3a3631; color: #f3ede3; }
+.theme-noche .st-btn { border-radius: 0; text-transform: uppercase; letter-spacing: .16em; font-size: 12px; font-weight: 600; }
+.theme-noche .st-btn.is-ghost, .theme-noche .st-qty button, .theme-noche .st-qty input { border-color: #3a3631; }
+.theme-noche .st-search input, .theme-noche .st-field input, .theme-noche .st-field textarea { background: var(--surface); border-color: var(--line); }
+.theme-noche .st-seg button[aria-checked="true"] { background: var(--surface-2); }
+.theme-noche .st-cart-fab { border-radius: 0; }
+.theme-noche .st-detail h2 { font-size: 26px; }
+.theme-noche .st-footer { background: #0a0908; border-top: 1px solid #3a3226; text-align: center; }
+.theme-noche .st-footer-in { justify-items: center; grid-template-columns: 1fr; }
+.theme-noche .st-footer-links { align-items: center; }
+.theme-noche .st-socials { justify-content: center; }
+.theme-noche .st-socials a { background: transparent; border-color: #3a3226; color: var(--accent); }
+.theme-noche .st-footer h2 { color: var(--accent); letter-spacing: .14em; }
+.theme-noche .st-made { text-align: center; }
+.theme-noche .st-mark { display: block; font-style: italic; text-transform: none; letter-spacing: 0; font-size: clamp(48px, 15vw, 150px); color: color-mix(in srgb, var(--accent) 18%, transparent); text-align: center; }
+.theme-noche .st-vacation { background: #2a2416; color: #f3e3b5; }
+
+/* =====================================================================
+   NATURAL (cosmética, deco, dietética, bebés): papel crema, verde salvia,
+   letras con serifa suave y formas redondeadas tipo piedra.
+   ===================================================================== */
+.theme-natural {
+  --bg: #f6f2ea; --surface: #ece6d9; --surface-2: #e1d9c7; --text: #2f3a2c; --muted: #6f7566; --line: #ddd5c4;
+  --accent: #5b7553; --accent-ink: #ffffff; --sale: #c0673e; --new: #5b7553;
+  --promo-bg: #5b7553; --promo-ink: #f6f2ea;
+  --radius: 22px; --radius-sm: 14px;
+  --font: "DM Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-brand: "Fraunces", Georgia, "Times New Roman", serif;
+  --brand-weight: 600; --brand-spacing: -0.01em; --brand-case: none; --title-weight: 600;
+}
+.theme-natural .st-promo { text-transform: none; letter-spacing: .03em; font-weight: 500; font-size: 13px; }
+.theme-natural .st-promo-track span::before { content: "❋"; opacity: .8; }
+.theme-natural .st-header { border-bottom: 0; box-shadow: 0 1px 0 var(--line); }
+.theme-natural .st-brand { font-size: 25px; }
+.theme-natural .st-hero-media { border-radius: 36px 12px 36px 12px; }
+.theme-natural .st-hero-text h2 { font-size: 30px; font-weight: 600; }
+@media (min-width: 720px) {
+  .theme-natural .st-hero.has-text .st-hero-text { border-radius: 0 0 36px 12px; background: linear-gradient(transparent, rgba(30, 38, 28, .6)); }
+  .theme-natural .st-hero.has-text .st-hero-text h2 { font-size: 50px; font-style: italic; font-weight: 500; }
+}
+.theme-natural .st-benefits { background: transparent; margin-top: 8px; }
+.theme-natural .st-benefits-in { gap: 10px; }
+.theme-natural .st-benefit { padding: 12px; border-radius: 18px; background: var(--surface); font-weight: 600; }
+.theme-natural .st-benefit svg { color: var(--accent); background: var(--bg); box-shadow: none; }
+.theme-natural .st-eyebrow { font-family: var(--font-brand); font-style: italic; text-transform: none; letter-spacing: .01em; font-size: 15px; font-weight: 500; color: var(--accent); }
+.theme-natural .st-catalog-head h1 { font-size: 30px; }
+@media (min-width: 720px) { .theme-natural .st-catalog-head h1 { font-size: 40px; } }
+.theme-natural .st-chip { border-color: color-mix(in srgb, var(--accent) 35%, transparent); background: transparent; font-weight: 500; }
+.theme-natural .st-chip.is-on { background: var(--accent); border-color: var(--accent); }
+.theme-natural .st-card .st-ph { border-radius: 34px 12px 34px 12px; }
+.theme-natural .st-card-title { font-family: var(--font-brand); font-weight: 500; font-size: 17px; }
+.theme-natural .st-price b { font-weight: 700; }
+.theme-natural .st-badge { box-shadow: none; text-transform: none; letter-spacing: .01em; font-size: 12px; font-weight: 600; padding: 3px 10px; }
+.theme-natural .st-badge.is-new { background: #f6f2ea; color: var(--accent); }
+.theme-natural .st-badge.is-sale { background: var(--sale); }
+.theme-natural .st-add { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+.theme-natural .st-add:hover { background: #4a6243; }
+.theme-natural .st-footer { background: #2f3a2c; color: #f6f2ea; border-top: 0; border-radius: 36px 36px 0 0; }
+.theme-natural .st-footer p, .theme-natural .st-made { color: #c4c9b8; }
+.theme-natural .st-socials a { background: transparent; border-color: #4b5a46; }
+.theme-natural .st-mark { display: block; font-style: italic; font-weight: 500; font-size: clamp(48px, 15vw, 150px); color: color-mix(in srgb, #9fb594 45%, transparent); }
+
+/* =====================================================================
+   DEPORTIVO (ropa deportiva, calzado, fitness): verde flúo y negro,
+   letras condensadas en cursiva y cortes en diagonal.
+   ===================================================================== */
+.theme-deportivo {
+  --bg: #ffffff; --surface: #f1f3f5; --surface-2: #e3e7ec; --text: #0d1117; --muted: #5b6573; --line: #e3e7ec;
+  --accent: #0d1117; --accent-ink: #d4ff3a; --sale: #ff3b30; --new: #0d1117;
+  --promo-bg: #d4ff3a; --promo-ink: #0d1117;
+  --radius: 6px; --radius-sm: 6px;
+  --font: "Barlow", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-brand: "Barlow Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
+  --brand-weight: 800; --brand-spacing: .01em; --brand-case: uppercase; --title-weight: 800;
+  --nav-case: uppercase; --nav-spacing: .06em;
+  --volt: #d4ff3a; --cut: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+}
+.theme-deportivo .st-promo { font-family: var(--font-brand); font-style: italic; font-weight: 800; font-size: 13px; letter-spacing: .06em; }
+.theme-deportivo .st-promo-track span::before { content: "▲"; font-style: normal; font-size: 9px; vertical-align: 1px; opacity: 1; }
+.theme-deportivo .st-header { border-bottom: 4px solid var(--volt); background: #fff; }
+.theme-deportivo .st-brand { font-style: italic; font-size: 27px; }
+@media (min-width: 900px) { .theme-deportivo .st-brand { font-size: 34px; } .theme-deportivo .st-nav-link { font-weight: 700; font-family: var(--font-brand); font-size: 16px; font-style: italic; } }
+.theme-deportivo .st-hero { max-width: none; padding: 0; }
+.theme-deportivo .st-hero-media { border-radius: 0; }
+.theme-deportivo .st-hero-text { background: #0d1117; color: #fff; padding: 18px 16px 22px; }
+.theme-deportivo .st-hero-text h2 { font-style: italic; font-size: 40px; line-height: .92; }
+.theme-deportivo .st-hero-text h2::after { content: ""; display: block; width: 64px; height: 6px; margin-top: 10px; background: var(--volt); transform: skewX(-20deg); }
+.theme-deportivo .st-hero-text p { color: #c3cad3; font-weight: 600; }
+.theme-deportivo .st-hero-text .st-btn, .theme-deportivo .st-add, .theme-deportivo .st-btn:not(.is-wa):not(.is-ghost) { clip-path: var(--cut); border-radius: 0; border: 0; font-family: var(--font-brand); font-style: italic; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; font-size: 17px; }
+.theme-deportivo .st-hero-text .st-btn { background: var(--volt); color: #0d1117; padding: 0 30px; }
+@media (min-width: 720px) {
+  .theme-deportivo .st-hero.has-text .st-hero-text { left: 0; right: 0; padding: 120px 48px 44px; background: linear-gradient(transparent, rgba(13, 17, 23, .8)); }
+  .theme-deportivo .st-hero.has-text .st-hero-text h2 { font-size: 84px; }
+  .theme-deportivo .st-hero.has-text .st-hero-text .st-btn { background: var(--volt); color: #0d1117; }
+}
+.theme-deportivo .st-benefits { background: #0d1117; color: #fff; margin-top: 0; }
+.theme-deportivo .st-benefit { font-family: var(--font-brand); font-style: italic; font-weight: 700; font-size: 15px; }
+.theme-deportivo .st-benefit svg { color: var(--volt); background: none; box-shadow: none; padding: 0; width: 30px; height: 30px; stroke-width: 2; }
+.theme-deportivo .st-eyebrow { align-self: flex-start; padding: 2px 12px; background: var(--volt); color: #0d1117; clip-path: var(--cut); font-family: var(--font-brand); font-style: italic; font-weight: 800; font-size: 13px; letter-spacing: .08em; margin-bottom: 4px; }
+.theme-deportivo .st-catalog-head h1 { font-style: italic; font-size: 36px; line-height: .95; }
+@media (min-width: 720px) { .theme-deportivo .st-catalog-head h1 { font-size: 52px; } }
+.theme-deportivo .st-chip { clip-path: var(--cut); border: 0; border-radius: 0; background: var(--surface); padding: 0 20px; font-family: var(--font-brand); font-style: italic; font-weight: 700; font-size: 15px; }
+.theme-deportivo .st-chip.is-on { background: #0d1117; color: var(--volt); }
+.theme-deportivo .st-select { border-radius: 6px; border-width: 2px; border-color: #0d1117; font-weight: 600; }
+.theme-deportivo .st-card-title { font-family: var(--font-brand); text-transform: uppercase; font-weight: 700; font-size: 18px; line-height: 1.05; }
+.theme-deportivo .st-price b { font-family: var(--font-brand); font-style: italic; font-size: 22px; font-weight: 800; }
+.theme-deportivo .st-badges { top: 10px; left: 0; gap: 4px; }
+.theme-deportivo .st-badge { clip-path: polygon(0 0, 100% 0, calc(100% - 8px) 100%, 0 100%); border-radius: 0; box-shadow: none; padding: 4px 16px 4px 10px; font-family: var(--font-brand); font-style: italic; font-size: 13px; letter-spacing: .04em; }
+.theme-deportivo .st-badge.is-new { background: var(--volt); color: #0d1117; }
+.theme-deportivo .st-add { background: #0d1117; color: var(--volt); height: 42px; }
+.theme-deportivo .st-add:hover { background: var(--volt); color: #0d1117; }
+.theme-deportivo .st-detail h2 { font-style: italic; font-size: 34px; }
+.theme-deportivo .st-cart-fab { border-radius: 6px; font-family: var(--font-brand); font-style: italic; font-weight: 700; font-size: 17px; }
+.theme-deportivo .st-footer { background: #0d1117; color: #fff; border-top: 4px solid var(--volt); }
+.theme-deportivo .st-footer p, .theme-deportivo .st-made { color: #9aa4b1; }
+.theme-deportivo .st-footer h2 { font-style: italic; font-size: 26px; }
+.theme-deportivo .st-socials a { background: transparent; border-color: #2a313b; color: var(--volt); }
+.theme-deportivo .st-mark { display: block; font-style: italic; font-weight: 800; text-transform: uppercase; font-size: clamp(56px, 20vw, 210px); color: transparent; -webkit-text-stroke: 1.5px var(--volt); }
+
+/* =====================================================================
+   MAYORISTA (venta por cantidad): compacto y directo. Tarjetas blancas,
+   más productos por pantalla, código y precio bien visibles.
+   ===================================================================== */
+.theme-mayorista {
+  --bg: #f3f4f6; --surface: #ffffff; --surface-2: #e5e7eb; --text: #111827; --muted: #6b7280; --line: #e5e7eb;
+  --accent: #1d4ed8; --accent-ink: #ffffff; --sale: #dc2626; --new: #059669;
+  --promo-bg: #facc15; --promo-ink: #111827;
+  --radius: 10px; --radius-sm: 8px;
+  --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --brand-weight: 800; --brand-spacing: -0.02em; --brand-case: none; --title-weight: 800;
+}
+.theme-mayorista .st-promo { font-weight: 800; letter-spacing: .04em; }
+.theme-mayorista .st-promo-track span::before { content: "■"; font-size: 8px; vertical-align: 2px; opacity: .6; }
+.theme-mayorista .st-header { background: #fff; }
+.theme-mayorista .st-hero { padding: 10px 10px 0; }
+.theme-mayorista .st-hero-text { padding: 12px 4px 0; }
+.theme-mayorista .st-hero-text h2 { font-size: 22px; }
+.theme-mayorista .st-benefits { background: #fff; margin-top: 12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.theme-mayorista .st-benefits-in { padding: 12px 12px; gap: 10px; }
+.theme-mayorista .st-benefit { font-size: 12.5px; }
+.theme-mayorista .st-benefit svg { width: 32px; height: 32px; padding: 6px; color: var(--accent); background: #eff4ff; box-shadow: none; border-radius: 8px; }
+.theme-mayorista .st-catalog { padding: 16px 10px 40px; }
+.theme-mayorista .st-catalog-head h1 { font-size: 22px; }
+.theme-mayorista .st-eyebrow { color: var(--accent); }
+.theme-mayorista .st-chip { border-radius: 8px; background: #fff; height: 36px; font-size: 13.5px; }
+.theme-mayorista .st-chip.is-on { background: var(--accent); border-color: var(--accent); }
+.theme-mayorista .st-select { border-radius: 8px; background: #fff; }
+.theme-mayorista .st-grid { gap: 8px; }
+@media (min-width: 720px) { .theme-mayorista .st-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; } }
+@media (min-width: 1040px) { .theme-mayorista .st-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+.theme-mayorista .st-card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 6px 8px; }
+.theme-mayorista .st-card .st-ph { border-radius: 6px; background: #f8f9fb; }
+.theme-mayorista .st-card-body { padding: 8px 2px 0; gap: 3px; }
+.theme-mayorista .st-card-title { font-size: 13.5px; font-weight: 600; }
+.theme-mayorista .st-card-sku { display: inline-block; align-self: flex-start; padding: 1px 6px; border-radius: 4px; background: var(--surface-2); font: 600 11px/1.5 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; color: #374151; }
+.theme-mayorista .st-price b { font-size: 19px; font-weight: 800; }
+.theme-mayorista .st-price small { font-weight: 700; color: var(--text); }
+.theme-mayorista .st-card-meta { font-weight: 600; color: #374151; }
+.theme-mayorista .st-badges { top: 6px; left: 6px; }
+.theme-mayorista .st-badge { border-radius: 5px; box-shadow: none; font-size: 10.5px; }
+.theme-mayorista .st-add { margin-top: 8px; height: 38px; border-radius: 8px; background: var(--accent); color: #fff; border: 0; font-size: 13.5px; }
+.theme-mayorista .st-add::before { content: "+ "; }
+.theme-mayorista .st-add:hover { background: #1e40af; }
+.theme-mayorista .st-btn, .theme-mayorista .st-cart-fab, .theme-mayorista .st-seg, .theme-mayorista .st-seg button { border-radius: 10px; }
+.theme-mayorista .st-footer { background: #111827; color: #fff; border-top: 0; }
+.theme-mayorista .st-footer p, .theme-mayorista .st-made { color: #9ca3af; }
+.theme-mayorista .st-socials a { background: transparent; border-color: #374151; }

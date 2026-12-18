@@ -19,6 +19,24 @@ async function rpc(fn, args) {
   if (!r.ok) throw new Error(`Error ${r.status}`);
   return r.json();
 }
+// Estadísticas: una visita por persona y día; cada producto se cuenta una vez por visita.
+// Las vistas previas de estilo (?estilo=) no cuentan: son del mismo comerciante.
+const preview = () => new URLSearchParams(location.search).has('estilo');
+const seen = new Set();
+function hit(kind, item = null) {
+  if (!shop?.slug || preview()) return;
+  try {
+    if (kind === 'visit') {
+      const k = `stockvoz_visita_${shop.slug}`, today = new Date().toDateString();
+      if (localStorage.getItem(k) === today) return;
+      localStorage.setItem(k, today);
+    } else if (kind === 'view') {
+      if (seen.has(item)) return;
+      seen.add(item);
+    }
+  } catch { /* sin almacenamiento: se cuenta igual */ }
+  rpc('sv_store_hit', { p_slug: shop.slug, p_kind: kind, p_item: item }).catch(() => {});
+}
 const slugFromUrl = () => {
   const m = location.pathname.match(/\/t\/([a-z0-9-]+)\/?$/i);
   return (m?.[1] || new URLSearchParams(location.search).get('t') || '').toLowerCase();
@@ -191,6 +209,7 @@ function card(i, k) {
       <div class="st-card-body">
         ${i.brand ? `<span class="st-card-brand">${esc(i.brand)}</span>` : ''}
         <h3 class="st-card-title">${esc(titleOf(i))}</h3>
+        <span class="st-card-sku">Cód. ${esc(i.sku)}</span>
         ${priceHtml(i)}
         <span class="st-card-meta">${byDozen(i) ? 'Venta por docena' : pieces(i) ? 'Venta por unidad' : `Por ${esc(UNIT_NAMES[i.unitName] || 'unidad')}`}${s && !s.out ? ` · <em>${esc(s.text)}</em>` : ''}</span>
       </div>
@@ -343,6 +362,7 @@ function openProduct(id, push = true) {
   const d = $('stProduct');
   if (!d.open) d.showModal();
   $('spTrack').scrollLeft = 0;
+  hit('view', i.id);
   if (push && location.hash !== `#p=${i.id}`) history.pushState({ p: i.id }, '', `#p=${encodeURIComponent(i.id)}`);
 }
 function onProductClick(e) {
@@ -406,7 +426,7 @@ function renderCart() {
     <p class="st-hint">Se abre WhatsApp con el pedido escrito. El comercio te confirma precio final, stock y entrega.</p>`
     : '<p class="st-empty">Tu pedido está vacío. Tocá “Agregar” en los productos que te interesan.</p>'}`;
 }
-function cartText() {
+function cartText(number = null) {
   const name = $('scName')?.value.trim(), note = $('scNote')?.value.trim();
   const totals = {};
   const lines = cart.map(l => {
@@ -418,7 +438,34 @@ function cartText() {
   }).filter(Boolean);
   const total = Object.entries(totals).map(([c, n]) => money(n, c)).join(' + ');
   const tail = [total ? `Total estimado: ${total}` : null, name ? `Nombre: ${name}` : null, note ? `Comentario: ${note}` : null].filter(Boolean);
-  return [`Hola ${shop.name}! Quiero hacer este pedido:`, '', ...lines, '', ...tail, ...(tail.length ? [''] : []), '(Pedido desde la tienda online)'].join('\n');
+  return [`Hola ${shop.name}! Quiero hacer este pedido${number ? ` (pedido N.º ${number})` : ''}:`, '', ...lines, '', ...tail, ...(tail.length ? [''] : []), '(Pedido desde la tienda online)'].join('\n');
+}
+// El pedido queda registrado en la app del comercio (sección Pedidos) y después se abre WhatsApp.
+// Si no se puede registrar (sin conexión), igual se manda por WhatsApp.
+async function sendOrder(btn) {
+  const name = $('scName').value.trim(), note = $('scNote').value.trim();
+  try { localStorage.setItem('stockvoz_pedido_nombre', name); } catch { /* sin almacenamiento */ }
+  // La ventana se abre ya (dentro del toque); si se abriera después de esperar al servidor, el navegador la bloquea.
+  const w = window.open('', '_blank');
+  if (w) w.opener = null;
+  btn.disabled = true; btn.textContent = 'Enviando…';
+  const lines = cart.map(l => {
+    const i = items.find(x => x.id === l.id), p = i && priceOf(i), a = i && lineAmount(i, l);
+    return { id: l.id, qty: l.qty, mode: l.mode, ...(p && a ? { price: p.price, per: p.per, cur: a.cur, amount: Math.round(a.amount * 100) / 100 } : {}) };
+  });
+  let number = null;
+  try {
+    const r = await Promise.race([rpc('sv_order_add', { p_slug: shop.slug, p_lines: lines, p_name: name, p_note: note }), new Promise((_, no) => setTimeout(() => no(new Error('tiempo')), 6000))]);
+    if (r?.ok) number = r.number;
+  } catch { /* se manda igual por WhatsApp */ }
+  const url = wa(cartText(number));
+  if (w && !w.closed) w.location.href = url; else location.href = url;
+  if (number) {
+    cart = []; saveCart();
+    $('stCartBody').innerHTML = `<div class="st-cart-head"><h2 id="scTitle">¡Pedido enviado!</h2><button class="st-icon" type="button" data-close aria-label="Cerrar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+      <div class="st-done"><span class="st-done-n">N.º ${esc(number)}</span><p>Tu pedido le llegó a <b>${esc(shop.name)}</b>. Si no se abrió WhatsApp, <a href="${esc(url)}" target="_blank" rel="noopener noreferrer">tocá acá para mandarlo</a>.</p><p class="st-hint">El comercio te confirma precio final, stock y entrega.</p></div>
+      <button class="st-btn is-ghost" type="button" data-close>Seguir mirando</button>`;
+  } else { btn.disabled = false; btn.textContent = 'Enviar pedido por WhatsApp'; }
 }
 function onCartClick(e) {
   const d = $('stCart');
@@ -427,11 +474,7 @@ function onCartClick(e) {
   if (step) { const l = cart[Number(step.dataset.line)]; if (l) { l.qty = Math.max(1, l.qty + Number(step.dataset.step)); saveCart(); renderCart(); } return; }
   const rm = e.target.closest('[data-remove]');
   if (rm) { cart.splice(Number(rm.dataset.remove), 1); saveCart(); renderCart(); return; }
-  if (e.target.closest('#scSend')) {
-    const name = $('scName').value.trim();
-    try { localStorage.setItem('stockvoz_pedido_nombre', name); } catch { /* sin almacenamiento */ }
-    window.open(wa(cartText()), '_blank', 'noopener');
-  }
+  if (e.target.closest('#scSend')) sendOrder(e.target.closest('#scSend'));
 }
 
 // ---------- Estados ----------
@@ -457,6 +500,10 @@ const THEMES = {
   urbano: { fonts: 'family=Archivo+Black&family=Archivo:wght@400;500;600;700', eyebrow: 'Shop', name: 'Urbano' },
   boutique: { fonts: 'family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&family=Jost:wght@300;400;500;600', eyebrow: 'Colección', name: 'Boutique' },
   recreo: { fonts: 'family=Baloo+2:wght@600;700;800&family=Nunito:wght@500;600;700;800', eyebrow: '¡Mirá todo!', name: 'Recreo' },
+  noche: { fonts: 'family=Playfair+Display:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600', eyebrow: 'Selección', name: 'Noche' },
+  natural: { fonts: 'family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;1,9..144,500&family=DM+Sans:wght@400;500;600;700', eyebrow: 'Hecho con cuidado', name: 'Natural' },
+  deportivo: { fonts: 'family=Barlow+Condensed:ital,wght@0,600;0,700;0,800;1,700;1,800&family=Barlow:wght@400;500;600;700', eyebrow: 'Equipate', name: 'Deportivo' },
+  mayorista: { fonts: 'family=Inter:wght@400;500;600;700;800', eyebrow: 'Lista de productos', name: 'Mayorista' },
 };
 function loadFonts(theme) {
   const href = `https://fonts.googleapis.com/css2?${THEMES[theme].fonts}&display=swap`;
@@ -516,6 +563,8 @@ function bind() {
     if (s && !e.target.closest('dialog')) { view.sub = s.dataset.sub; renderGrid(); return; }
     if (e.target.closest('[data-drawer-close]') || e.target === $('stDrawer')) closeDrawer();
   });
+  // Toques en los botones de WhatsApp (consultas). Los pedidos se cuentan aparte.
+  document.addEventListener('click', e => { if (e.target.closest('a[href^="https://wa.me/"]')) hit('wa'); }, true);
   $('stMenuBtn').onclick = () => { $('stDrawer').hidden = false; $('stMenuBtn').setAttribute('aria-expanded', 'true'); document.body.classList.add('no-scroll'); };
   $('stBrand').onclick = e => { e.preventDefault(); view.q = ''; $('stSearchInput').value = ''; pick(''); scrollTo({ top: 0, behavior: 'smooth' }); };
   $('stSearchBtn').onclick = () => { const s = $('stSearch'); s.hidden = !s.hidden; if (!s.hidden) $('stSearchInput').focus(); };
@@ -559,6 +608,7 @@ async function init() {
   document.body.classList.remove('is-loading');
   apply();
   bind();
+  hit('visit');
   const m = location.hash.match(/^#p=(.+)$/);
   if (m) openProduct(decodeURIComponent(m[1]), false);
   // Con precios en dólares y cobro en pesos: se busca el dólar blue y se actualizan los precios.
