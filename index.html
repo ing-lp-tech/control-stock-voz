@@ -42,6 +42,7 @@
    <a class="nav-item owner-only" href="#/historial" data-nav="historial"><i data-i="history"></i><span>Historial</span></a>
    <a class="nav-item owner-only" href="#/reportes" data-nav="reportes"><i data-i="layers"></i><span>Reportes</span></a>
    <p class="nav-label">Gestión</p>
+   <a class="nav-item shop-only" href="#/tienda" data-nav="tienda"><i data-i="store"></i><span>Mi tienda</span></a>
    <a class="nav-item" href="#/datos" data-nav="datos"><i data-i="database"></i><span>Datos y respaldos</span></a>
    <a class="nav-item" href="#/cuenta" data-nav="cuenta"><i data-i="user"></i><span>Cuenta y nube</span></a>
    <a class="nav-item" href="#/ayuda" data-nav="ayuda"><i data-i="info"></i><span>Ayuda y manual</span></a>
@@ -697,6 +698,134 @@
    </section>
 
    <!-- ===== DATOS ===== -->
+   <!-- ===== MI TIENDA (plan Tienda, solo el dueño) ===== -->
+   <section class="view" data-view="tienda">
+    <form id="msForm" class="ms" novalidate autocomplete="off">
+     <div class="card ms-top" id="msTop"></div>
+     <div class="grid-2" style="align-items:start">
+      <div class="stack">
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="sparkles"></i></span><div><h3>Estilo</h3><p>Cómo se ve tu tienda. Podés cambiarlo cuando quieras.</p></div></div></div>
+        <div class="ms-themes" id="msThemes" role="radiogroup" aria-label="Estilo de la tienda"></div>
+        <div class="field" style="margin-top:14px"><label for="msAccent">Color principal (botones y detalles)</label>
+         <div class="ms-color"><input type="color" id="msAccent" value="#16171a"><span class="muted small" id="msAccentTxt">El del estilo</span><button type="button" class="btn btn-ghost btn-sm" id="msAccentReset">Usar el del estilo</button></div></div>
+        <a class="btn btn-ghost btn-sm ms-try" id="msTry" href="#" target="_blank" rel="noopener" hidden><i data-i="eye"></i>Probar este estilo en mi tienda</a>
+       </div>
+
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="camera"></i></span><div><h3>Medidas de las fotos</h3><p>Para que se vean completas y nítidas en el celular</p></div></div></div>
+        <div class="ms-sizes" aria-label="Medidas recomendadas">
+         <div class="ms-size"><i class="ms-shape" style="--r:4/5"><b>4:5</b></i><strong>Productos</strong><span>Vertical<br><b>1080 × 1350 px</b></span><small>mín. 800 × 1000</small></div>
+         <div class="ms-size"><i class="ms-shape" style="--r:16/9"><b>16:9</b></i><strong>Portada</strong><span>Horizontal<br><b>1920 × 1080 px</b></span><small>mín. 1280 × 720</small></div>
+         <div class="ms-size"><i class="ms-shape" style="--r:4/1"><b>4:1</b></i><strong>Logo</strong><span>PNG transparente<br><b>800 × 200 px</b></span><small>mín. 400 × 100</small></div>
+        </div>
+        <details class="ms-guide">
+         <summary>Consejos para que las fotos se vean bien</summary>
+         <ul>
+          <li><b>No importa si tu foto tiene otra forma:</b> al subirla la encuadrás. Con <b>Completa</b> entra entera y la app rellena los costados con el color del fondo; con <b>Llenar</b> ocupa todo el cuadro.</li>
+          <li><b>Productos:</b> sacalos con el celular en vertical, el producto centrado y con un poco de aire alrededor, sobre fondo liso (pared blanca, cartulina) y con luz de día. La foto vertical común del celular (3:4) sirve: se recorta un poquito arriba y abajo.</li>
+          <li><b>Usá el mismo fondo en todos los productos:</b> la tienda se ve mucho más prolija.</li>
+          <li><b>Portada:</b> sacala con el celular en horizontal. En el celular se ve de unos 375 × 211 px: no pongas texto chico dentro de la foto (no se lee). Para eso usá el título y el texto de abajo, que la tienda escribe aparte.</li>
+          <li><b>En la computadora</b> el título de la portada va abajo a la izquierda, sobre la foto: dejá esa zona sin nada importante.</li>
+          <li><b>El peso no importa:</b> la app achica cada foto sola (unos 60 KB) para que la tienda cargue rápido con datos móviles.</li>
+         </ul>
+        </details>
+       </div>
+
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="image"></i></span><div><h3>Logo</h3><p>Opcional · si no subís uno, se muestra el nombre del negocio</p></div></div></div>
+        <div class="ms-logo" id="msLogo"></div>
+        <input type="file" id="msLogoFile" accept="image/png,image/webp,image/jpeg" hidden>
+        <p class="hint">Arriba: así se ve en el encabezado de tu tienda en un celular, con el estilo elegido.</p>
+        <details class="ms-guide" id="msLogoGuide">
+         <summary>Cómo tiene que ser el logo para que se vea bien</summary>
+         <ul>
+          <li><b>Formato:</b> PNG con fondo transparente (el mejor). También sirve JPG con fondo blanco. No se aceptan SVG.</li>
+          <li><b>Forma:</b> horizontal, más ancho que alto. Ideal <b>800 × 200 px</b> (proporción 4:1). Uno cuadrado también funciona, pero se ve chico.</li>
+          <li><b>En el celular</b> el logo mide <b>36 px de alto</b> y hasta unos 190 px de ancho: con letras finas o chicas no se lee. Usá la versión más simple y gruesa de tu logo.</li>
+          <li><b>Tamaño mínimo:</b> 400 px de ancho, para que no se vea borroso.</li>
+          <li><b>Sin bordes vacíos:</b> la app recorta sola el espacio transparente alrededor.</li>
+          <li><b>Colores:</b> que se lea sobre fondo claro (todos los estilos tienen el encabezado claro). Evitá un logo blanco.</li>
+          <li><b>Peso:</b> no importa: la app lo achica sola (queda en unos 40 KB).</li>
+         </ul>
+        </details>
+       </div>
+
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="layers"></i></span><div><h3>Portada</h3><p>Hasta 3 fotos anchas que pasan solas, arriba de todo</p></div></div></div>
+        <div class="ms-hero" id="msHero"></div>
+        <input type="file" id="msHeroFile" accept="image/*" multiple hidden>
+        <p class="hint">Fotos horizontales <b>16:9</b>, ideal <b>1920 × 1080 px</b>. Al subirlas las encuadrás y se ven enteras en el celular y en la computadora. En el celular el título va debajo de la foto; en la computadora, encima (abajo a la izquierda).</p>
+        <div class="form-grid" style="margin-top:12px">
+         <div class="field"><label for="msHeroTitle">Título sobre la foto</label><input id="msHeroTitle" class="input" maxlength="60" placeholder="Ej.: Nueva colección"></div>
+         <div class="field"><label for="msHeroText">Texto chico</label><input id="msHeroText" class="input" maxlength="120" placeholder="Ej.: Venta por mayor y menor"></div>
+        </div>
+       </div>
+
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="send"></i></span><div><h3>Barra de promociones</h3><p>La franja de arriba con mensajes que se deslizan</p></div></div></div>
+        <label class="switch"><input type="checkbox" id="msPromoOn"><span class="track"></span><span>Mostrar la barra</span></label>
+        <div class="stack" style="gap:10px;margin-top:12px" id="msPromoBox">
+         <input id="msPromo0" class="input" maxlength="80" placeholder="Ej.: Envíos a todo el país">
+         <input id="msPromo1" class="input" maxlength="80" placeholder="Ej.: 10% off pagando por transferencia">
+         <input id="msPromo2" class="input" maxlength="80" placeholder="Ej.: Compra mínima mayorista: 3 docenas">
+        </div>
+       </div>
+
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="star"></i></span><div><h3>Beneficios</h3><p>La franja con íconos debajo de la portada (hasta 4)</p></div></div></div>
+        <div class="stack" style="gap:10px" id="msBenefits"></div>
+       </div>
+      </div>
+
+      <div class="stack">
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="whatsapp"></i></span><div><h3>WhatsApp</h3><p>Adonde te llegan las consultas y los pedidos</p></div></div></div>
+        <div class="stack" style="gap:12px">
+         <div class="field"><label for="msWhatsapp">Número de WhatsApp</label><input id="msWhatsapp" class="input" type="tel" inputmode="tel" maxlength="20" placeholder="Ej.: 11 6202 1005"><p class="hint" id="msWhatsappHint">Con código de área, sin 0 ni 15. Si lo dejás vacío se usa el teléfono de tu cuenta.</p></div>
+         <div class="field"><label for="msWaMessage">Mensaje del botón de WhatsApp</label><textarea id="msWaMessage" class="input" rows="2" maxlength="300" placeholder="Hola! Vi tu tienda y quiero hacer una consulta."></textarea></div>
+         <div class="field"><label for="msProductMessage">Mensaje al consultar por un producto</label><textarea id="msProductMessage" class="input" rows="2" maxlength="300" placeholder="Hola! Quiero consultar por {producto}."></textarea><p class="hint"><b>{producto}</b> se reemplaza por el nombre y el código. El link del producto se agrega solo.</p></div>
+         <label class="switch"><input type="checkbox" id="msWaFloat"><span class="track"></span><span>Botón flotante de WhatsApp</span></label>
+        </div>
+       </div>
+
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="users"></i></span><div><h3>Redes sociales</h3><p>Aparecen al pie de la tienda</p></div></div></div>
+        <div class="stack" style="gap:12px">
+         <div class="field"><label for="msInstagram">Instagram</label><input id="msInstagram" class="input" maxlength="300" placeholder="@tunegocio o link"></div>
+         <div class="field"><label for="msTiktok">TikTok</label><input id="msTiktok" class="input" maxlength="300" placeholder="@tunegocio o link"></div>
+         <div class="field"><label for="msFacebook">Facebook</label><input id="msFacebook" class="input" maxlength="300" placeholder="Link de tu página"></div>
+        </div>
+       </div>
+
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="info"></i></span><div><h3>Información del negocio</h3><p>Al pie de la tienda</p></div></div></div>
+        <div class="stack" style="gap:12px">
+         <div class="field"><label for="msAbout">Sobre tu negocio</label><textarea id="msAbout" class="input" rows="3" maxlength="400" placeholder="Ej.: Fábrica de remeras. Venta por mayor y menor desde 2015."></textarea></div>
+         <div class="field"><label for="msHours">Horario</label><input id="msHours" class="input" maxlength="120" placeholder="Ej.: Lunes a viernes de 9 a 18 · Sábados de 9 a 13"></div>
+         <div class="field"><label for="msAddress">Dirección del local (opcional)</label><input id="msAddress" class="input" maxlength="160" placeholder="Ej.: Av. Avellaneda 3200, Flores, CABA"><p class="hint">Se muestra con un link a Google Maps.</p></div>
+        </div>
+       </div>
+
+       <div class="card price-only">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="cash"></i></span><div><h3>Precio con transferencia</h3><p>Muestra también el precio con descuento</p></div></div></div>
+        <div class="field"><label for="msTransfer">Descuento por transferencia (%)</label><input id="msTransfer" class="input" type="number" min="0" max="50" step="1" inputmode="numeric" placeholder="0 = no mostrar"><p class="hint">Ej.: 10 → debajo de cada precio dice “$ 9.000 con transferencia”.</p></div>
+       </div>
+
+       <div class="card">
+        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="clock"></i></span><div><h3>Vacaciones</h3><p>La tienda se sigue viendo, pero no toma pedidos</p></div></div></div>
+        <label class="switch"><input type="checkbox" id="msVacOn"><span class="track"></span><span>Estoy de vacaciones</span></label>
+        <div class="form-grid" style="margin-top:12px">
+         <div class="field"><label for="msVacUntil">Volvemos el</label><input id="msVacUntil" class="input" type="date"></div>
+         <div class="field"><label for="msVacMsg">Mensaje</label><input id="msVacMsg" class="input" maxlength="160" placeholder="Ej.: Despachamos los pedidos a la vuelta"></div>
+        </div>
+       </div>
+      </div>
+     </div>
+     <div class="ms-save"><span class="muted small" id="msDirty">Sin cambios</span><button class="btn btn-primary" type="submit" id="msSave"><i data-i="check"></i>Guardar cambios</button></div>
+    </form>
+   </section>
+
    <section class="view" data-view="datos">
     <div class="grid-2">
      <div class="card">
@@ -780,6 +909,7 @@
  <div class="sheet-handle"></div>
  <div class="sheet-grid">
   <a href="#/precios" class="sheet-item price-only"><i data-i="cash"></i>Precios</a>
+  <a href="#/tienda" class="sheet-item shop-only"><i data-i="store"></i>Mi tienda</a>
   <a href="#/etiquetas" class="sheet-item"><i data-i="tag"></i>Etiquetas</a>
   <a href="#/clientes" class="sheet-item"><i data-i="users"></i>Clientes</a>
   <a href="#/kiosco" class="sheet-item"><i data-i="zap"></i>Mostrador</a>
@@ -819,7 +949,7 @@
      <span class="label">Fotos <small class="muted">· hasta 3 · la primera es la principal</small></span>
      <div class="photo-grid" id="ePhotos"></div>
      <input type="file" id="ePhotoFile" accept="image/*" hidden>
-     <p class="hint" id="ePhotoHint">Mejor fotos verticales, con el producto centrado y fondo liso. Se achican solas (unos 50 KB) para que la tienda cargue rápido. Se guardan apenas las subís.</p>
+     <p class="hint" id="ePhotoHint"></p>
     </div>
     <div class="form-grid">
      <div class="field"><label for="eCat">Categoría</label><div class="input-group"><select id="eCat" class="input"></select><button type="button" class="icon-btn bordered" id="eCatEdit" title="Crear o editar categorías" aria-label="Crear o editar categorías"><i data-i="layers"></i></button></div></div>

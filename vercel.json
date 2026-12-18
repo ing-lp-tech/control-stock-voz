@@ -5,7 +5,7 @@
   "rewrites": [
     {
       "source": "/t/:slug",
-      "destination": "/tienda"
+      "destination": "/api/store?slug=:slug"
     }
   ],
   "headers": [

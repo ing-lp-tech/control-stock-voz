@@ -9,6 +9,7 @@ import { fetchBlue, fetchBlueHistory } from './fx.js';
 import * as S from './store.js';
 import * as cloud from './cloud.js';
 import * as P from './photos.js';
+import { frameImage } from './framer.js';
 import { parseSpeech, createRecognizer } from './voice.js';
 import { initHardwareScanner, startCamera } from './scanner.js';
 import * as L from './labels.js';
@@ -49,8 +50,9 @@ const VIEWS = {
   kiosco: ['Modo mostrador', 'Pantalla simple para escanear'],
   precios: ['Consultar precio', 'Escaneá o buscá un producto y mirá cuánto sale'],
   ayuda: ['Ayuda', 'Manual de uso paso a paso'],
+  tienda: ['Mi tienda', 'Cómo se ve tu tienda online'],
 };
-const MORE_VIEWS = ['precios', 'etiquetas', 'historial', 'datos', 'cuenta', 'clientes', 'reportes', 'kiosco', 'ayuda'];
+const MORE_VIEWS = ['tienda', 'precios', 'etiquetas', 'historial', 'datos', 'cuenta', 'clientes', 'reportes', 'kiosco', 'ayuda'];
 // Solo la dueña: el historial y los reportes (los empleados ni siquiera los descargan).
 const OWNER_VIEWS = ['historial', 'reportes'];
 let currentView = 'panel';
@@ -67,6 +69,9 @@ function route() {
   if (OWNER_VIEWS.includes(view) && !canManage()) { toast('El historial y los reportes son solo para la dueña de la cuenta.', 'warn'); view = 'panel'; history.replaceState(null, '', '#/panel'); }
   // Sin precios activados, la consulta de precios no existe.
   if (view === 'precios' && !S.pricesOn()) { view = 'panel'; history.replaceState(null, '', '#/panel'); }
+  // Mi tienda: solo el dueño con el plan Tienda.
+  if (view === 'tienda' && !shopOn()) { toast(cloud.getSession() ? 'Mi tienda es del plan Tienda. Pedilo desde Cuenta.' : 'Para tener tienda online, ingresá con tu cuenta.', 'warn'); view = 'panel'; history.replaceState(null, '', '#/panel'); }
+  if (currentView === 'tienda' && view !== 'tienda' && msDirty) toast('Quedaron cambios sin guardar en Mi tienda.', 'warn');
   showView(view, new URLSearchParams(query || ''));
 }
 
@@ -101,6 +106,7 @@ const onEnter = {
   historial: renderHistory,
   datos: renderStorageInfo,
   cuenta: renderAccount,
+  tienda: renderMyStore,
   clientes: renderContacts,
   reportes: renderReports,
   kiosco: enterKiosk,
@@ -1785,7 +1791,7 @@ async function renderPhotos() {
   byId('ePhotos').innerHTML = tiles.join('');
   byId('ePhotoHint').innerHTML = full
     ? `Llegaste al máximo de <b>${fmt(limit)}</b> productos con fotos. Quitale las fotos a otro producto o <a class="link" href="${waLink(CONFIG.ADMIN_WHATSAPP, `Hola, soy @${cloud.getSession()?.username}. Quiero más cupo de productos con fotos en mi tienda.`)}" target="_blank" rel="noopener noreferrer">pedí más cupo</a>.`
-    : 'Mejor fotos verticales, con el producto centrado y fondo liso. Se achican solas (unos 50 KB) para que la tienda cargue rápido. Se guardan apenas las subís.';
+    : `Medida ideal: <b>vertical 4:5</b>, ${P.PHOTO_GUIDE.product.ideal} px (la foto vertical del celular también sirve). Al subirla la encuadrás: <b>Completa</b> la muestra entera; <b>Llenar</b> ocupa todo el cuadro. Producto centrado, fondo liso y buena luz.`;
   if (!ids.length) return;
   let urls = {};
   try { urls = await P.photoUrls(ids); } catch { /* sin conexión: se muestra el aviso */ }
@@ -1796,18 +1802,23 @@ async function renderPhotos() {
   }
 }
 async function addPhotos(files) {
-  if (!shopEdit || !files.length) return;
+  if (!shopEdit || !files.length || shopEdit.busy) return;
   const id = shopEdit.id;
-  shopEdit.busy = true;
-  renderPhotos();
   let added = 0;
   try {
-    for (const f of files) {
+    for (const [n, f] of files.entries()) {
       const item = S.findById(id);
       if (!item || (item.photos?.length || 0) >= S.MAX_PHOTOS) break;
-      const r = await P.uploadPhoto(id, f);
+      // Primero se encuadra (4:5, como se ve en la tienda); después se achica y se sube.
+      const framed = await frameImage(f, 'product', { n: n + 1, total: files.length });
+      if (!framed || shopEdit?.id !== id) continue;
+      shopEdit.busy = true;
+      renderPhotos();
+      const r = await P.uploadPhoto(id, framed, 'product');
       S.setItemPhotos(id, [...(S.findById(id)?.photos || []), r.id], 'Foto agregada');
       added++;
+      shopEdit.busy = false;
+      renderPhotos();
     }
     if (added) toast(added === 1 ? 'Foto guardada' : `${added} fotos guardadas`);
   } catch (e) {
@@ -1865,6 +1876,267 @@ function initShopEdit() {
   byId('catList').addEventListener('submit', renameCategory);
   byId('catDialog').addEventListener('close', onCatDialogClose);
   byId('editDialog').addEventListener('close', () => { shopEdit = null; });
+}
+
+// =========================================================
+// Mi tienda (plan Tienda, solo el dueño): cómo se ve la tienda online
+// =========================================================
+const THEME_ACCENT = { clasico: '#16171a', urbano: '#111111', boutique: '#8c4f5d', recreo: '#ff6b35' };
+const BENEFIT_HINTS = [['truck', 'Ej.: Envíos a todo el país'], ['box', 'Ej.: Venta por mayor y menor'], ['card', 'Ej.: Todos los medios de pago'], ['chat', 'Ej.: Atención por WhatsApp']];
+const SOCIAL_BASE = { instagram: 'https://instagram.com/', tiktok: 'https://www.tiktok.com/@', facebook: 'https://facebook.com/' };
+let msDirty = false, msBusy = false, msThemeValue = 'clasico';
+
+function setMsDirty(on) {
+  msDirty = on;
+  byId('msDirty').textContent = on ? 'Tenés cambios sin guardar' : 'Sin cambios';
+  byId('msDirty').classList.toggle('warn-text', on);
+}
+// "@usuario" o "instagram.com/usuario" → link completo.
+function socialUrl(kind, v) {
+  let s = txt(v);
+  if (!s) return '';
+  if (/^@?[\w.]{1,60}$/.test(s)) return SOCIAL_BASE[kind] + s.replace(/^@/, '');
+  if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+  return s.replace(/^http:\/\//i, 'https://');
+}
+const shareStore = async (url, name) => {
+  try { if (navigator.share) { await navigator.share({ title: name, text: `Mirá el catálogo de ${name}`, url }); return; } } catch { return; }
+  window.open(`https://wa.me/?text=${encodeURIComponent(`Mirá el catálogo de ${name}: ${url}`)}`, '_blank', 'noopener');
+};
+
+function renderMsTop() {
+  const acc = cloud.account() || {}, s = cloud.getSession() || {}, st = S.storeConfig();
+  const n = state.items.filter(i => i.shop).length, name = s.business || s.fullName || s.username || 'Mi tienda';
+  const notes = [];
+  if (acc.store_paused) notes.push(`<div class="notice warn">${icon('alert')}<span>El administrador <b>pausó tu tienda</b>: por ahora no se ve. Escribile para reactivarla.</span></div>`);
+  if (st.vacation?.on) notes.push(`<div class="notice info">${icon('clock')}<span>Modo vacaciones activado: la tienda se ve, pero no toma pedidos.</span></div>`);
+  if (!n) notes.push(`<div class="notice info">${icon('info')}<span>Todavía no publicaste productos. En <a class="link" href="#/inventario">Inventario</a>, editá un producto y activá <b>Mostrar en la tienda</b>.</span></div>`);
+  if (!acc.store_slug) {
+    byId('msTop').innerHTML = `<div class="ms-top-row"><span class="card-icon">${icon('store')}</span><div class="grow"><strong>Tu tienda todavía no tiene dirección</strong><small class="muted">Pedile al administrador que te la active. Mientras, ya podés dejar todo configurado.</small></div>
+      <a class="btn btn-wa btn-sm" href="${waLink(CONFIG.ADMIN_WHATSAPP, planMsg(s, 'Quiero activar la dirección de mi tienda online.'))}" target="_blank" rel="noopener noreferrer">${icon('whatsapp', 'sm')}Pedir dirección</a></div>${notes.join('')}`;
+    return;
+  }
+  const url = storeLink(acc.store_slug);
+  byId('msTop').innerHTML = `<div class="ms-top-row"><span class="card-icon">${icon('store')}</span><div class="grow"><strong>Tu tienda online</strong><a class="link mono small" href="${esc(url)}" target="_blank" rel="noopener">${esc(url.replace(/^https?:\/\//, ''))}</a>
+      <small class="muted">${fmt(n)} producto${n === 1 ? '' : 's'} publicado${n === 1 ? '' : 's'} · <a class="link" href="#/inventario?f=shop">ver en Inventario</a></small></div></div>
+    <div class="ms-top-actions"><a class="btn btn-primary btn-sm" href="${esc(url)}" target="_blank" rel="noopener">${icon('external', 'sm')}Ver mi tienda</a>
+      <button class="btn btn-ghost btn-sm" type="button" data-store-copy="${esc(url)}">${icon('file', 'sm')}Copiar link</button>
+      <button class="btn btn-ghost btn-sm" type="button" id="msShare">${icon('send', 'sm')}Compartir</button>
+      <button class="btn btn-ghost btn-sm" type="button" id="msQr">${icon('qr', 'sm')}Descargar QR</button></div>${notes.join('')}`;
+  byId('msShare').onclick = () => shareStore(url, name);
+  byId('msQr').onclick = () => downloadStoreQr(url, name, acc.store_slug);
+}
+
+// QR listo para imprimir (cartel del local, bolsas, tarjetas): PNG con el nombre del negocio abajo.
+async function downloadStoreQr(url, name, slug) {
+  try { await L.ensureLibs('qr'); } catch { toast('No se pudo cargar el generador de QR. Revisá la conexión.', 'error'); return; }
+  const qr = window.qrcode(0, 'M');
+  qr.addData(url); qr.make();
+  const n = qr.getModuleCount(), cell = 14, margin = cell * 4, size = n * cell + margin * 2;
+  const c = document.createElement('canvas');
+  c.width = size; c.height = size + 130;
+  const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+  x.fillStyle = '#000';
+  for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (qr.isDark(r, k)) x.fillRect(margin + k * cell, margin + r * cell, cell, cell);
+  x.textAlign = 'center';
+  x.font = 'bold 38px system-ui, sans-serif';
+  x.fillText(name, size / 2, size + 30, size - 40);
+  x.fillStyle = '#555'; x.font = '26px system-ui, sans-serif';
+  x.fillText('Escaneá y mirá el catálogo', size / 2, size + 80, size - 40);
+  c.toBlob(b => {
+    if (!b) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b); a.download = `qr-tienda-${slug}.png`;
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    toast('QR descargado');
+  }, 'image/png');
+}
+
+function renderMsThemes() {
+  byId('msThemes').innerHTML = Object.entries(S.STORE_THEMES).map(([k, t]) => `<button type="button" class="ms-theme t-${k}" role="radio" aria-checked="${k === msThemeValue}" data-theme="${k}">
+    <span class="ms-prev" aria-hidden="true"><i class="p-bar"></i><i class="p-head"><b></b><em></em></i><i class="p-hero"><u>${esc(t.sample)}</u></i><i class="p-grid"><b></b><b></b><b></b></i></span>
+    <strong>${esc(t.name)}</strong><small>${esc(t.desc)}</small></button>`).join('');
+  // "Probar": abre la tienda con el estilo elegido, sin guardarlo (solo lo ve quien abre ese link).
+  const slug = cloud.account()?.store_slug, a = byId('msTry');
+  a.hidden = !slug;
+  if (slug) { const u = new URL(storeLink(slug)); u.searchParams.set('estilo', msThemeValue); a.href = u.href; }
+  const ph = byId('msLogo').querySelector('.ms-phone');
+  if (ph) ph.className = `ms-phone t-${msThemeValue}`;
+}
+function setAccent(v) {
+  const inp = byId('msAccent');
+  inp.dataset.custom = v ? '1' : '';
+  inp.value = v || THEME_ACCENT[msThemeValue] || '#16171a';
+  byId('msAccentTxt').textContent = v ? v.toUpperCase() : 'El del estilo';
+  byId('msAccentReset').hidden = !v;
+}
+function renderMsBenefits(list) {
+  const icons = Object.entries(S.BENEFIT_ICONS);
+  byId('msBenefits').innerHTML = [0, 1, 2, 3].map(k => {
+    const b = list?.[k], ic = b?.icon || BENEFIT_HINTS[k][0];
+    return `<div class="ms-ben"><select class="input" data-ben-icon="${k}" aria-label="Ícono del beneficio ${k + 1}">${icons.map(([v, l]) => `<option value="${v}"${v === ic ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <input class="input" data-ben-text="${k}" maxlength="50" value="${esc(b?.text || '')}" placeholder="${esc(BENEFIT_HINTS[k][1])}" aria-label="Texto del beneficio ${k + 1}"></div>`;
+  }).join('');
+}
+
+// ---------- Logo y portada: se guardan apenas se suben ----------
+async function msPhotoUrls(ids) {
+  try { return await P.photoUrls(ids); } catch { return {}; }
+}
+// Vista previa del encabezado de la tienda en un celular (tamaño real), con el estilo elegido.
+const phoneHead = inner => `<div class="ms-phone t-${msThemeValue}" aria-hidden="true"><i class="ms-phone-bar"></i><div class="ms-phone-head">
+    <span class="ms-ph-ic">${icon('grid', 'sm')}</span><span class="ms-ph-brand">${inner}</span><span class="ms-ph-ic">${icon('search', 'sm')}</span><span class="ms-ph-ic">${icon('store', 'sm')}</span></div></div>`;
+async function renderMsLogo() {
+  const st = S.storeConfig(), box = byId('msLogo');
+  const name = cloud.getSession()?.business || cloud.getSession()?.fullName || 'Tu negocio';
+  box.innerHTML = `${phoneHead(st.logo ? '<span class="muted small">Cargando…</span>' : `<b>${esc(name)}</b>`)}
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px"><button class="btn btn-ghost btn-sm${msBusy ? ' is-loading' : ''}" type="button" id="msLogoUp" ${msBusy ? 'disabled' : ''}>${icon('upload', 'sm')}${st.logo ? 'Cambiar logo' : 'Subir logo'}</button>${st.logo ? `<button class="btn btn-ghost btn-sm danger-text" type="button" id="msLogoDel">${icon('trash', 'sm')}Quitar</button>` : ''}</div>`;
+  if (!st.logo) return;
+  const urls = await msPhotoUrls([st.logo]);
+  if (S.storeConfig().logo !== st.logo) return;
+  box.querySelectorAll('.ms-ph-brand').forEach(el => { el.innerHTML = urls[st.logo] ? `<img src="${urls[st.logo]}" alt="Logo">` : '<span class="muted small">No se encontró el logo</span>'; });
+}
+async function renderMsHero() {
+  const ids = S.storeConfig().hero || [];
+  byId('msHero').innerHTML = ids.map((id, k) => `<div class="photo-tile ms-hero-tile" data-photo="${esc(id)}"><div class="photo-img"><div class="photo-missing">Cargando…</div></div>${k === 0 ? '<span class="photo-main">1.ª</span>' : ''}
+    <div class="photo-btns"><button type="button" data-hero-del="${esc(id)}" title="Quitar" aria-label="Quitar foto ${k + 1}">${icon('trash')}</button>${k ? `<button type="button" data-hero-first="${esc(id)}" title="Poner primera" aria-label="Poner primera la foto ${k + 1}">${icon('star')}</button>` : ''}</div></div>`).join('')
+    + (ids.length < 3 ? `<button type="button" class="photo-add ms-hero-tile${msBusy ? ' is-loading' : ''}" id="msHeroAdd" ${msBusy ? 'disabled' : ''}>${icon('image')}<span>${msBusy ? 'Subiendo…' : 'Agregar foto'}</span></button>` : '');
+  if (!ids.length) return;
+  const urls = await msPhotoUrls(ids);
+  for (const id of ids) {
+    const b = $(`#msHero [data-photo="${CSS.escape(id)}"] .photo-img`);
+    if (b) b.innerHTML = urls[id] ? `<img src="${urls[id]}" alt="">` : '<div class="photo-missing">No se encontró</div>';
+  }
+}
+async function msUpload(kind, files) {
+  if (msBusy || !files.length) return;
+  msBusy = true;
+  kind === 'logo' ? renderMsLogo() : renderMsHero();
+  try {
+    if (kind === 'logo') {
+      const old = S.storeConfig().logo;
+      const r = await P.uploadPhoto('__logo', files[0], 'logo');
+      S.saveStoreConfig({ logo: r.id });
+      if (old) P.deletePhoto(old).catch(() => {});
+      toast(r.width / r.height < 1.6 ? 'Logo guardado. Tip: uno más ancho que alto se ve más grande.' : 'Logo guardado');
+    } else {
+      let n = 0;
+      const list = files.slice(0, 3 - (S.storeConfig().hero || []).length);
+      for (const [k, f] of list.entries()) {
+        if ((S.storeConfig().hero || []).length >= 3) break;
+        // Se encuadra en 16:9: así se ve entera en el celular y en la computadora.
+        const framed = await frameImage(f, 'hero', { n: k + 1, total: list.length });
+        if (!framed) continue;
+        const r = await P.uploadPhoto('__hero', framed, 'hero');
+        S.saveStoreConfig({ hero: [...(S.storeConfig().hero || []), r.id] });
+        n++;
+        renderMsHero();
+      }
+      if (n) toast(n === 1 ? 'Foto de portada guardada' : `${n} fotos de portada guardadas`);
+    }
+    cloud.pushNow();
+  } catch (e) { toast(e.message, 'error'); }
+  finally { msBusy = false; renderMsLogo(); renderMsHero(); }
+}
+async function msRemove(kind, id) {
+  if (!(await ask({ title: kind === 'logo' ? '¿Quitar el logo?' : '¿Quitar esta foto de portada?', message: kind === 'logo' ? 'La tienda va a mostrar el nombre del negocio.' : 'No se puede deshacer.', confirm: 'Quitar', danger: true }))) return;
+  try {
+    await P.deletePhoto(id);
+    if (kind === 'logo') S.saveStoreConfig({ logo: null }); else S.saveStoreConfig({ hero: (S.storeConfig().hero || []).filter(x => x !== id) });
+    cloud.pushNow();
+    toast(kind === 'logo' ? 'Logo quitado' : 'Foto quitada');
+  } catch (e) { toast(e.message, 'error'); }
+  renderMsLogo(); renderMsHero();
+}
+
+function renderMyStore() {
+  if (!shopOn()) return;
+  const st = S.storeConfig();
+  renderMsTop();
+  msThemeValue = S.STORE_THEMES[st.theme] ? st.theme : 'clasico';
+  renderMsThemes();
+  setAccent(st.accent || '');
+  byId('msHeroTitle').value = st.heroTitle || '';
+  byId('msHeroText').value = st.heroText || '';
+  const promo = String(st.promo || '').split('|');
+  [0, 1, 2].forEach(k => { byId(`msPromo${k}`).value = promo[k] || ''; });
+  byId('msPromoOn').checked = st.promoOn ?? !!st.promo;
+  renderMsBenefits(st.benefits);
+  byId('msWhatsapp').value = st.whatsapp || '';
+  byId('msWaMessage').value = st.waMessage || '';
+  byId('msProductMessage').value = st.productMessage || '';
+  byId('msWaFloat').checked = st.waFloat !== false;
+  for (const k of ['instagram', 'tiktok', 'facebook']) byId(`ms${k[0].toUpperCase()}${k.slice(1)}`).value = st[k] || '';
+  byId('msAbout').value = st.about || '';
+  byId('msHours').value = st.hours || '';
+  byId('msAddress').value = st.address || '';
+  byId('msTransfer').value = st.transferPct || '';
+  byId('msVacOn').checked = !!st.vacation?.on;
+  byId('msVacUntil').value = st.vacation?.until || '';
+  byId('msVacMsg').value = st.vacation?.message || '';
+  renderMsLogo();
+  renderMsHero();
+  setMsDirty(false);
+}
+function saveMyStore(e) {
+  e.preventDefault();
+  const pct = num(byId('msTransfer').value);
+  if (pct < 0 || pct > 50) { toast('El descuento por transferencia tiene que ser de 0 a 50 %.', 'error'); byId('msTransfer').focus(); return; }
+  const wa = byId('msWhatsapp').value.replace(/\D/g, '');
+  if (wa && wa.length < 8) { toast('Revisá el número de WhatsApp: tiene que tener el código de área.', 'error'); byId('msWhatsapp').focus(); return; }
+  const socials = {};
+  for (const k of ['instagram', 'tiktok', 'facebook']) {
+    const el = byId(`ms${k[0].toUpperCase()}${k.slice(1)}`), url = socialUrl(k, el.value);
+    if (el.value.trim() && !/^https:\/\/[^\s<>"']+\.[^\s<>"']+$/i.test(url)) { toast(`Revisá el link de ${k[0].toUpperCase()}${k.slice(1)}.`, 'error'); el.focus(); return; }
+    socials[k] = url;
+  }
+  const accent = byId('msAccent').dataset.custom ? byId('msAccent').value : '';
+  S.saveStoreConfig({
+    theme: msThemeValue, accent,
+    heroTitle: byId('msHeroTitle').value, heroText: byId('msHeroText').value,
+    promoOn: byId('msPromoOn').checked, promo: [0, 1, 2].map(k => byId(`msPromo${k}`).value),
+    benefits: [0, 1, 2, 3].map(k => ({ icon: $(`[data-ben-icon="${k}"]`).value, text: $(`[data-ben-text="${k}"]`).value })),
+    whatsapp: byId('msWhatsapp').value, waMessage: byId('msWaMessage').value, productMessage: byId('msProductMessage').value, waFloat: byId('msWaFloat').checked,
+    ...socials,
+    about: byId('msAbout').value, hours: byId('msHours').value, address: byId('msAddress').value,
+    transferPct: pct,
+    vacation: { on: byId('msVacOn').checked, until: byId('msVacUntil').value, message: byId('msVacMsg').value },
+  });
+  cloud.pushNow();
+  renderMyStore();
+  toast('Tienda guardada. Los cambios se ven en tu tienda en unos segundos.');
+  flashDone(byId('msSave'));
+}
+function initMyStore() {
+  const form = byId('msForm');
+  form.addEventListener('submit', saveMyStore);
+  form.addEventListener('input', e => { if (!e.target.matches('input[type="file"]')) setMsDirty(true); });
+  form.addEventListener('change', e => { if (!e.target.matches('input[type="file"]')) setMsDirty(true); });
+  byId('msThemes').addEventListener('click', e => {
+    const b = e.target.closest('[data-theme]');
+    if (!b) return;
+    msThemeValue = b.dataset.theme;
+    renderMsThemes();
+    if (!byId('msAccent').dataset.custom) setAccent('');
+    setMsDirty(true);
+  });
+  byId('msAccent').addEventListener('input', e => setAccent(e.target.value));
+  byId('msAccentReset').onclick = () => { setAccent(''); setMsDirty(true); };
+  byId('msLogo').addEventListener('click', e => {
+    if (e.target.closest('#msLogoUp')) byId('msLogoFile').click();
+    if (e.target.closest('#msLogoDel')) msRemove('logo', S.storeConfig().logo);
+  });
+  byId('msLogoFile').addEventListener('change', e => { const f = [...(e.target.files || [])]; e.target.value = ''; msUpload('logo', f); });
+  byId('msHero').addEventListener('click', e => {
+    const del = e.target.closest('[data-hero-del]'), first = e.target.closest('[data-hero-first]');
+    if (del) { msRemove('hero', del.dataset.heroDel); return; }
+    if (first) { const h = S.storeConfig().hero || []; S.saveStoreConfig({ hero: [first.dataset.heroFirst, ...h.filter(x => x !== first.dataset.heroFirst)] }); cloud.pushNow(); renderMsHero(); return; }
+    if (e.target.closest('#msHeroAdd')) byId('msHeroFile').click();
+  });
+  byId('msHeroFile').addEventListener('change', e => { const f = [...(e.target.files || [])]; e.target.value = ''; msUpload('hero', f); });
+  addEventListener('beforeunload', e => { if (msDirty && currentView === 'tienda') { e.preventDefault(); e.returnValue = ''; } });
 }
 
 // Acciones masivas
@@ -3268,6 +3540,7 @@ function renderSync(st = cloud.getStatus()) {
   // Los empleados no ven los botones exclusivos del dueño.
   const wasEmployee = document.body.classList.contains('is-employee');
   document.body.classList.toggle('is-employee', !cloud.isOwner());
+  document.body.classList.toggle('shop-on', shopOn());
   if (wasEmployee !== !cloud.isOwner()) renderAll();
   chip.className = `sync-chip ${s.tone}`;
   chip.innerHTML = `${icon(s.ic)}<span>${s.text}</span>`;
@@ -3850,6 +4123,7 @@ function bindEvents() {
   byId('eDelete').onclick = deleteEditing;
   byId('eLabel').onclick = () => { byId('editDialog').close(); labelsFor([editingId]); };
   initShopEdit();
+  initMyStore();
   document.addEventListener('click', async e => {
     const b = e.target.closest('[data-store-copy]');
     if (!b) return;
@@ -4258,7 +4532,7 @@ function init() {
   cloud.setHooks({
     conflict: askConflict,
     sessionLost: () => { toast('Tu sesión venció o tu cuenta fue deshabilitada. Ingresá de nuevo.', 'warn'); rerenderAuth(); },
-    account: () => { renderAll(); if (currentView === 'cuenta') renderAccount(); if (shopEdit && byId('editDialog').open) renderPhotos(); warnPlanOnce(); },
+    account: () => { renderAll(); document.body.classList.toggle('shop-on', shopOn()); if (currentView === 'cuenta') renderAccount(); if (currentView === 'tienda') renderMsTop(); if (shopEdit && byId('editDialog').open) renderPhotos(); warnPlanOnce(); },
   });
   cloud.onStatus(st => { renderSync(st); if (currentView === 'datos') renderStorageInfo(); });
   renderSync();

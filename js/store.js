@@ -47,14 +47,15 @@ export const state = {
   // removed: movimientos borrados acá que la nube todavía tiene (para que no vuelvan al combinar).
   cloud: { owner: null, rev: 0, dirty: false, lastSyncAt: null, pending: [], removed: [] },
   // Datos del negocio que se sincronizan: clientes/proveedores, remitos y ajustes (p. ej. usar precios).
-  extra: { contacts: [], remitos: [], remitoSeq: 0, settings: {}, categories: [] },
+  extra: { contacts: [], remitos: [], remitoSeq: 0, settings: {}, categories: [], store: {} },
 };
-const EXTRA_DEFAULT = () => ({ contacts: [], remitos: [], remitoSeq: 0, settings: {}, categories: [] });
+const EXTRA_DEFAULT = () => ({ contacts: [], remitos: [], remitoSeq: 0, settings: {}, categories: [], store: {} });
 const REMITOS_MAX = 500;
 export function normalizeExtra(x) {
   const e = { ...EXTRA_DEFAULT(), ...(x && typeof x === 'object' ? x : {}) };
   e.contacts = Array.isArray(e.contacts) ? e.contacts.filter(c => c && c.id) : [];
   e.categories = Array.isArray(e.categories) ? e.categories.filter(c => c && c.id && txt(c.name)) : [];
+  e.store = e.store && typeof e.store === 'object' && !Array.isArray(e.store) ? e.store : {};
   e.remitos = Array.isArray(e.remitos) ? e.remitos.filter(r => r && r.id) : [];
   e.remitoSeq = Math.max(0, Math.floor(num(e.remitoSeq)), ...e.remitos.map(r => num(r.number)));
   e.settings = e.settings && typeof e.settings === 'object' ? e.settings : {};
@@ -395,6 +396,45 @@ export function setItemPhotos(id, photos, note = 'Fotos de la tienda') {
   return { ok: true, item: i };
 }
 export const photoItems = () => state.items.filter(i => i.photos?.length).length;
+
+// ---------- "Mi tienda": cómo se ve la tienda online (lo edita el dueño; se sincroniza con el resto) ----------
+export const STORE_THEMES = {
+  clasico: { name: 'Clásico', sample: 'Catálogo', desc: 'Limpio y luminoso, con tarjetas suaves. Sirve para cualquier rubro.' },
+  urbano: { name: 'Urbano', sample: 'NEW DROP', desc: 'Streetwear: blanco y negro, letras gruesas en mayúscula, logo al centro.' },
+  boutique: { name: 'Boutique', sample: 'Colección', desc: 'Ropa de mujer: tonos rosados, letras con serifa y fotos en arco.' },
+  recreo: { name: 'Recreo', sample: '¡Hola!', desc: 'Ropa de chicos: colores alegres, bordes redondos y etiquetas tipo sticker.' },
+};
+export const BENEFIT_ICONS = { truck: 'Envíos', box: 'Por mayor', card: 'Pagos', refresh: 'Cambios', chat: 'Atención', star: 'Calidad', shield: 'Compra segura', clock: 'Horario', tag: 'Ofertas', pin: 'Local' };
+export const storeConfig = () => state.extra.store || (state.extra.store = {});
+const cleanUrl = v => { const s = txt(v); return /^https:\/\/[^\s<>"']+$/i.test(s) ? s.slice(0, 300) : ''; };
+const short = (v, n) => txt(v).replace(/\s+/g, ' ').slice(0, n);
+const longText = (v, n) => String(v ?? '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, n);
+// Guarda lo que venga en patch (solo los datos conocidos, ya limpios).
+export function saveStoreConfig(patch) {
+  const st = { ...storeConfig() }, p = patch || {};
+  if ('theme' in p) st.theme = STORE_THEMES[p.theme] ? p.theme : 'clasico';
+  if ('accent' in p) { if (/^#[0-9a-f]{6}$/i.test(p.accent || '')) st.accent = p.accent.toLowerCase(); else delete st.accent; }
+  for (const k of ['logo']) if (k in p) { if (PHOTO_ID.test(p[k] || '')) st[k] = p[k]; else delete st[k]; }
+  if ('hero' in p) { const h = (p.hero || []).filter(x => PHOTO_ID.test(x)).slice(0, 3); if (h.length) st.hero = h; else delete st.hero; }
+  if ('promoOn' in p) st.promoOn = !!p.promoOn;
+  if ('promo' in p) st.promo = (Array.isArray(p.promo) ? p.promo : String(p.promo || '').split('|')).map(x => short(x, 80).replace(/\|/g, '/')).filter(Boolean).slice(0, 4).join('|');
+  if ('benefits' in p) st.benefits = (p.benefits || []).map(b => ({ icon: BENEFIT_ICONS[b?.icon] ? b.icon : 'star', text: short(b?.text, 50) })).filter(b => b.text).slice(0, 4);
+  for (const [k, n] of [['heroTitle', 60], ['heroText', 120], ['waMessage', 300], ['productMessage', 300], ['hours', 120], ['address', 160]]) if (k in p) st[k] = k.endsWith('Message') ? longText(p[k], n) : short(p[k], n);
+  if ('about' in p) st.about = longText(p.about, 400);
+  if ('whatsapp' in p) st.whatsapp = String(p.whatsapp || '').replace(/[^\d+]/g, '').slice(0, 20);
+  if ('waFloat' in p) st.waFloat = !!p.waFloat;
+  for (const k of ['instagram', 'tiktok', 'facebook']) if (k in p) st[k] = cleanUrl(p[k]);
+  if ('transferPct' in p) { const n = Math.round(num(p.transferPct)); st.transferPct = n > 0 && n <= 50 ? n : 0; }
+  if ('vacation' in p) {
+    const v = p.vacation || {};
+    st.vacation = { on: !!v.on, until: /^\d{4}-\d{2}-\d{2}$/.test(v.until || '') ? v.until : '', message: short(v.message, 160) };
+  }
+  for (const k of Object.keys(st)) if (st[k] === '' || st[k] == null) delete st[k];
+  st.updatedAt = nowIso();
+  state.extra.store = st;
+  commit('store');
+  return st;
+}
 
 // ---------- Categorías de la tienda (las crea cada comercio) ----------
 // Lista plana: { id, name, parent (id de la categoría si es subcategoría), updatedAt, deleted? }. Solo 2 niveles.
@@ -1174,7 +1214,8 @@ function mergeExtra(remoteExtra, localExtra) {
   // Categorías de la tienda: gana la versión editada más recientemente (también si se borró).
   const cats = new Map(r.categories.map(c => [c.id, c]));
   for (const c of l.categories) { const o = cats.get(c.id); if (!o || String(c.updatedAt || '') > String(o.updatedAt || '')) cats.set(c.id, c); }
-  return { ...r, contacts: [...contacts.values()], categories: [...cats.values()], remitos: list, remitoSeq: Math.max(seq, ...list.map(x => num(x.number))), settings };
+  const store = String(l.store.updatedAt || '') > String(r.store.updatedAt || '') ? l.store : r.store;
+  return { ...r, contacts: [...contacts.values()], categories: [...cats.values()], store, remitos: list, remitoSeq: Math.max(seq, ...list.map(x => num(x.number))), settings };
 }
 
 // ---------- Clientes y proveedores ----------

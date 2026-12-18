@@ -192,7 +192,7 @@ language sql stable security definer set search_path = public, extensions as $$
     'plan', sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until),
     'plan_base', u.plan, 'expires_at', u.plan_expires_at, 'trial_until', u.trial_until,
     'photo_limit', u.photo_limit, 'store_slug', u.store_slug, 'store_paused', u.store_paused,
-    'photo_used', (select count(distinct p.item_id) from sv_photos p where p.owner_id = u.id),
+    'photo_used', (select count(distinct p.item_id) from sv_photos p where p.owner_id = u.id and left(p.item_id, 2) <> '__'),
     'max_team', sv_max_team(sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until)))
   from sv_users u where u.id = p_owner
 $$;
@@ -486,9 +486,13 @@ begin
   end if;
   -- Fotos que ya no usa ningún producto (se borró el producto): se eliminan. Las subidas en el último día se respetan
   -- (el producto que las usa puede no haberse guardado todavía). Solo con apps que conocen las fotos.
+  -- El logo y las fotos de portada de la tienda ("Mi tienda") también se conservan.
   if coalesce(p_v, 0) >= 2 then
+    select extra->'store' into v_new from sv_data where user_id = v_data;
     delete from sv_photos p
     where p.owner_id = v_data and p.created_at < now() - interval '1 day'
+      and p.id::text is distinct from (v_new->>'logo')
+      and not (jsonb_typeof(v_new->'hero') = 'array' and (v_new->'hero') ? p.id::text)
       and not exists (
         select 1 from jsonb_array_elements(v_items) i
         where jsonb_typeof(i) = 'object' and jsonb_typeof(i->'photos') = 'array' and (i->'photos') ? p.id::text);
@@ -584,7 +588,8 @@ begin
   if v_role <> 'owner' then return json_build_object('ok', false, 'error', 'owner_only'); end if;
   select * into u from sv_users where id = v_data;
   if sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until) <> 'tienda' then return json_build_object('ok', false, 'error', 'plan_tienda'); end if;
-  if coalesce(p_item, '') !~ '^[A-Za-z0-9-]{1,64}$' then return json_build_object('ok', false, 'error', 'invalid_payload'); end if;
+  -- p_item: id del producto, o '__logo' / '__hero' para el logo y la portada de la tienda (no cuentan en el cupo).
+  if coalesce(p_item, '') !~ '^[A-Za-z0-9_-]{1,64}$' then return json_build_object('ok', false, 'error', 'invalid_payload'); end if;
   if p_mime not in ('image/webp', 'image/jpeg') or length(coalesce(p_data, '')) > 220000 then
     return json_build_object('ok', false, 'error', 'invalid_photo');
   end if;
@@ -597,7 +602,7 @@ begin
   end if;
   select count(*) into v_has from sv_photos where owner_id = v_data and item_id = p_item;
   if v_has >= 3 then return json_build_object('ok', false, 'error', 'photo_max'); end if;
-  if v_has = 0 and (select count(distinct item_id) from sv_photos where owner_id = v_data) >= u.photo_limit then
+  if v_has = 0 and left(p_item, 2) <> '__' and (select count(distinct item_id) from sv_photos where owner_id = v_data and left(item_id, 2) <> '__') >= u.photo_limit then
     return json_build_object('ok', false, 'error', 'photo_quota', 'limit', u.photo_limit);
   end if;
   insert into sv_photos(owner_id, item_id, mime, data, bytes) values (v_data, p_item, p_mime, v_bin, length(v_bin)) returning id into v_id;
@@ -679,12 +684,32 @@ begin
   if p.id is null then return json_build_object('ok', false, 'error', 'not_found'); end if;
   select * into u from sv_users where id = p.owner_id;
   if u.store_slug is null or u.store_paused or u.status <> 'approved' or sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until) <> 'tienda'
-     or not exists (select 1 from sv_data d, jsonb_array_elements(d.items) i
+     or (not exists (select 1 from sv_data d, jsonb_array_elements(d.items) i
                     where d.user_id = p.owner_id and jsonb_typeof(i) = 'object' and i->>'shop' = 'true'
-                      and jsonb_typeof(i->'photos') = 'array' and (i->'photos') ? p.id::text) then
+                      and jsonb_typeof(i->'photos') = 'array' and (i->'photos') ? p.id::text)
+         and not exists (select 1 from sv_data d where d.user_id = p.owner_id
+                    and (d.extra->'store'->>'logo' = p.id::text or (jsonb_typeof(d.extra->'store'->'hero') = 'array' and (d.extra->'store'->'hero') ? p.id::text)))) then
     return json_build_object('ok', false, 'error', 'not_found');
   end if;
   return json_build_object('ok', true, 'mime', p.mime, 'data', translate(encode(p.data, 'base64'), chr(10), ''));
+end $$;
+
+-- Lo mínimo para la vista previa al compartir el link (WhatsApp, Instagram, Facebook): nombre, descripción y una imagen.
+create or replace function public.sv_store_meta(p_slug text)
+returns json language plpgsql stable security definer set search_path = public, extensions as $$
+declare u sv_users; d sv_data; v_img text;
+begin
+  select * into u from sv_users where store_slug = lower(trim(coalesce(p_slug, '')));
+  if u.id is null or u.status <> 'approved' or u.store_paused or sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until) <> 'tienda' then
+    return json_build_object('ok', false);
+  end if;
+  select * into d from sv_data where user_id = u.id;
+  v_img := coalesce(d.extra->'store'->'hero'->>0,
+    (select i->'photos'->>0 from jsonb_array_elements(coalesce(d.items, '[]'::jsonb)) i
+     where jsonb_typeof(i) = 'object' and i->>'shop' = 'true' and jsonb_typeof(i->'photos') = 'array' and jsonb_array_length(i->'photos') > 0 limit 1),
+    d.extra->'store'->>'logo');
+  return json_build_object('ok', true, 'name', coalesce(nullif(u.business, ''), nullif(u.full_name, ''), u.username),
+    'about', left(coalesce(d.extra->'store'->>'about', ''), 200), 'image', v_img);
 end $$;
 
 -- ---------------------------------------------------------------------
@@ -734,7 +759,7 @@ begin
                case when o.id is null then sv_plan_eff(u.plan, u.plan_expires_at, u.trial_until)
                     else sv_plan_eff(o.plan, o.plan_expires_at, o.trial_until) end as plan_eff,
                u.pass_vault is not null as has_vault, u.pass_vault_at,
-               (select count(distinct p.item_id) from sv_photos p where p.owner_id = u.id) as photo_items,
+               (select count(distinct p.item_id) from sv_photos p where p.owner_id = u.id and left(p.item_id, 2) <> '__') as photo_items,
                coalesce((select sum(p.bytes) from sv_photos p where p.owner_id = u.id), 0) as photo_bytes,
                coalesce(jsonb_array_length(d.items), 0) as items, d.updated_at as data_updated_at,
                coalesce(pg_column_size(d.items) + pg_column_size(d.history), 0) as bytes
@@ -1005,6 +1030,7 @@ grant execute on function public.sv_photos_get(text, jsonb) to anon, authenticat
 grant execute on function public.sv_photo_del(text, uuid) to anon, authenticated;
 grant execute on function public.sv_store_get(text) to anon, authenticated;
 grant execute on function public.sv_store_photo(uuid) to anon, authenticated;
+grant execute on function public.sv_store_meta(text) to anon, authenticated;
 grant execute on function public.sv_team_list(text) to anon, authenticated;
 grant execute on function public.sv_team_add(text, text, text, text, text) to anon, authenticated;
 grant execute on function public.sv_team_update(text, uuid, text, text, text) to anon, authenticated;

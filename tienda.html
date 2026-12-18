@@ -7,6 +7,8 @@
 <title>Tienda</title>
 <meta name="description" content="Catálogo online. Consultas y pedidos por WhatsApp.">
 <link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="/css/tienda.css">
 <script type="module" src="/js/tienda.js"></script>
 </head>
@@ -33,7 +35,7 @@
  <section class="st-benefits" id="stBenefits" hidden></section>
  <section class="st-catalog" id="productos">
   <div class="st-catalog-head">
-   <h1 id="stTitle">Productos</h1>
+   <div class="st-title-wrap"><span class="st-eyebrow" id="stEyebrow" aria-hidden="true"></span><h1 id="stTitle">Productos</h1></div>
    <select id="stSort" class="st-select" aria-label="Ordenar">
     <option value="">Destacados</option>
     <option value="new">Más nuevos</option>

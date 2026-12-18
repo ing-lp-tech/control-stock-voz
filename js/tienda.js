@@ -78,7 +78,11 @@ const catPath = id => { const c = catOf(id); if (!c) return ''; const p = c.pare
 // En Vercel: /api/img (queda guardada en su red). Si no responde (p. ej. en la PC de prueba), se pide a Supabase.
 const photoSrc = id => `/api/img?id=${encodeURIComponent(id)}`;
 async function photoFallback(img) {
-  if (img.dataset.fb) { img.closest('.st-ph')?.classList.add('is-missing'); return; }
+  if (img.dataset.fb) {
+    if (img.classList.contains('st-logo')) img.replaceWith(document.createTextNode(shop?.name || ''));
+    img.closest('.st-ph')?.classList.add('is-missing');
+    return;
+  }
   img.dataset.fb = '1';
   try {
     const r = await rpc('sv_store_photo', { p_id: img.dataset.id });
@@ -122,7 +126,7 @@ function renderCartButton() {
   $('stCartCount').hidden = !n;
   $('stCartCount').textContent = n;
   const fab = $('stCartFab');
-  fab.hidden = !n;
+  fab.hidden = !n || !!vacation();
   fab.innerHTML = `<span>Ver pedido</span><b>${n} producto${n === 1 ? '' : 's'}</b>`;
 }
 
@@ -155,10 +159,20 @@ function rows() {
   // Los agotados van al final.
   return [...list.filter(i => !stockOf(i)?.out), ...list.filter(i => stockOf(i)?.out)];
 }
+// Precio con descuento por transferencia (si el comercio lo configuró).
+const transferPct = () => { const n = Number(shop?.store?.transferPct); return n > 0 && n <= 50 ? n : 0; };
 function priceHtml(i, big = false) {
   const p = priceOf(i);
   if (!p) return `<span class="st-price-ask">Consultar precio</span>`;
-  return `<span class="st-price${big ? ' is-big' : ''}">${p.before ? `<s>${money(p.before, p.cur)}</s>` : ''}<b>${money(p.price, p.cur)}</b><small>${perText(p.per)}</small></span>`;
+  const t = transferPct(), tp = t ? (p.cur === 'ARS' ? Math.round(p.price * (1 - t / 100)) : Math.round(p.price * (1 - t / 100) * 100) / 100) : 0;
+  return `<span class="st-price${big ? ' is-big' : ''}">${p.before ? `<s>${money(p.before, p.cur)}</s>` : ''}<b>${money(p.price, p.cur)}</b><small>${perText(p.per)}</small></span>${t ? `<span class="st-transfer">${money(tp, p.cur)} con transferencia</span>` : ''}`;
+}
+// Modo vacaciones: la tienda se ve, pero no toma pedidos.
+function vacation() {
+  const v = shop?.store?.vacation;
+  if (!v?.on) return null;
+  if (v.until && new Date(`${v.until}T23:59:59`) < new Date()) return null;
+  return v;
 }
 function badges(i) {
   const p = priceOf(i), s = stockOf(i), out = [];
@@ -167,11 +181,13 @@ function badges(i) {
   if (isNew(i)) out.push('<span class="st-badge is-new">Nuevo</span>');
   return out.length ? `<div class="st-badges">${out.join('')}</div>` : '';
 }
+// Con mouse: al pasar por arriba se ve la segunda foto (en el celular no se descarga).
+const canHover = matchMedia('(hover: hover) and (pointer: fine)').matches;
 function card(i, k) {
-  const s = stockOf(i), ph = i.photos?.[0];
+  const s = stockOf(i), ph = i.photos?.[0], alt = canHover ? i.photos?.[1] : null;
   return `<article class="st-card${s?.out ? ' is-out' : ''}">
     <button class="st-card-link" type="button" data-open="${esc(i.id)}" aria-label="Ver ${esc(titleOf(i))}">
-      <div class="st-ph">${ph ? imgTag(ph, titleOf(i), k < 4) : '<span class="st-ph-empty">Sin foto</span>'}${badges(i)}</div>
+      <div class="st-ph${alt ? ' has-alt' : ''}">${ph ? imgTag(ph, titleOf(i), k < 4) : '<span class="st-ph-empty">Sin foto</span>'}${alt ? imgTag(alt, '').replace('<img ', '<img class="st-ph-alt" ') : ''}${badges(i)}</div>
       <div class="st-card-body">
         ${i.brand ? `<span class="st-card-brand">${esc(i.brand)}</span>` : ''}
         <h3 class="st-card-title">${esc(titleOf(i))}</h3>
@@ -179,7 +195,7 @@ function card(i, k) {
         <span class="st-card-meta">${byDozen(i) ? 'Venta por docena' : pieces(i) ? 'Venta por unidad' : `Por ${esc(UNIT_NAMES[i.unitName] || 'unidad')}`}${s && !s.out ? ` · <em>${esc(s.text)}</em>` : ''}</span>
       </div>
     </button>
-    ${s?.out ? '' : `<button class="st-add" type="button" data-quick="${esc(i.id)}" aria-label="Agregar ${esc(titleOf(i))} al pedido">Agregar</button>`}
+    ${s?.out || vacation() ? '' : `<button class="st-add" type="button" data-quick="${esc(i.id)}" aria-label="Agregar ${esc(titleOf(i))} al pedido">Agregar</button>`}
   </article>`;
 }
 function renderChips() {
@@ -216,19 +232,80 @@ function renderGrid() {
     : `<div class="st-empty">${items.length ? 'No hay productos con ese filtro.' : 'Todavía no hay productos publicados. ¡Volvé pronto!'}</div>`;
   renderChips();
 }
+const SOCIAL_ICONS = {
+  instagram: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r=".6" fill="currentColor"/></svg>',
+  tiktok: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3v11.5a3.5 3.5 0 1 1-3.5-3.5"/><path d="M14 3c.5 2.6 2.4 4.4 5 4.6"/></svg>',
+  facebook: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 8h-2a2 2 0 0 0-2 2v11"/><path d="M8 13h6"/><rect x="3" y="3" width="18" height="18" rx="4"/></svg>',
+};
+const defaultWaMsg = () => shop.store.waMessage || `Hola ${shop.name}! Vi tu tienda y quiero hacer una consulta.`;
 function renderFooter() {
   const st = shop.store || {}, n = waNumber(shop.phone);
   const socials = [['instagram', 'Instagram'], ['tiktok', 'TikTok'], ['facebook', 'Facebook']].filter(([k]) => /^https:\/\//.test(st[k] || ''));
-  $('stFooter').innerHTML = `<div><h2>${esc(shop.name)}</h2>${st.about ? `<p>${esc(st.about)}</p>` : '<p>Consultas y pedidos por WhatsApp.</p>'}</div>
+  const map = st.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(st.address)}` : '';
+  $('stFooter').innerHTML = `<div><h2>${esc(shop.name)}</h2>${st.about ? `<p class="st-about">${esc(st.about)}</p>` : '<p>Consultas y pedidos por WhatsApp.</p>'}
+      ${socials.length ? `<div class="st-socials">${socials.map(([k, l]) => `<a href="${esc(st[k])}" target="_blank" rel="noopener noreferrer" aria-label="${l}">${SOCIAL_ICONS[k]}</a>`).join('')}</div>` : ''}</div>
     <div class="st-footer-links">
-      ${n ? `<a href="${wa(st.waMessage || `Hola ${shop.name}! Vi tu tienda y quiero hacer una consulta.`)}" target="_blank" rel="noopener noreferrer">WhatsApp: +${esc(n)}</a>` : ''}
-      ${st.hours ? `<span>Horario: ${esc(st.hours)}</span>` : ''}
-      ${st.address ? `<span>${esc(st.address)}</span>` : ''}
-      ${socials.map(([k, l]) => `<a href="${esc(st[k])}" target="_blank" rel="noopener noreferrer">${l}</a>`).join('')}
-    </div>`;
+      ${n ? `<a href="${wa(defaultWaMsg())}" target="_blank" rel="noopener noreferrer">WhatsApp: +${esc(n)}</a>` : ''}
+      ${st.hours ? `<span><b>Horario:</b> ${esc(st.hours)}</span>` : ''}
+      ${st.address ? `<a href="${map}" target="_blank" rel="noopener noreferrer">${esc(st.address)} · Ver mapa</a>` : ''}
+    </div>
+    <p class="st-mark" aria-hidden="true">${esc(shop.name)}</p>`;
   const f = $('stWaFloat');
-  f.hidden = !n;
-  if (n) f.href = wa(st.waMessage || `Hola ${shop.name}! Vi tu tienda y quiero hacer una consulta.`);
+  f.hidden = !n || st.waFloat === false;
+  if (n) f.href = wa(defaultWaMsg());
+}
+// Encabezado: logo (o el nombre), portada con fotos que pasan solas, beneficios y aviso de vacaciones.
+const BENEFIT_SVG = {
+  truck: '<path d="M3 6h11v10H3z"/><path d="M14 9h4l3 3v4h-7"/><circle cx="7" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>',
+  box: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
+  card: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h3"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.6-4.5L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.6 4.5L20 16"/><path d="M20 21v-5h-5"/>',
+  chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+  shield: '<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>',
+  pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+};
+let heroTimer = null;
+function renderTop() {
+  const st = shop.store || {};
+  $('stName').innerHTML = st.logo ? `<img class="st-logo" src="${photoSrc(st.logo)}" data-id="${esc(st.logo)}" alt="${esc(shop.name)}">` : esc(shop.name);
+  const hero = Array.isArray(st.hero) ? st.hero.slice(0, 3) : [];
+  const h = $('stHero');
+  h.hidden = !hero.length;
+  if (hero.length) {
+    // La foto se ve entera (16:9). En el celular el título va debajo; en la computadora, encima.
+    h.classList.toggle('has-text', !!(st.heroTitle || st.heroText));
+    h.innerHTML = `<div class="st-hero-media"><div class="st-hero-track" id="stHeroTrack">${hero.map((id, k) => `<div class="st-hero-slide st-ph">${imgTag(id, k ? '' : (st.heroTitle || shop.name), k === 0)}</div>`).join('')}</div>
+      ${hero.length > 1 ? `<div class="st-dots st-hero-dots">${hero.map((_, k) => `<button type="button" data-hero-dot="${k}" aria-label="Foto ${k + 1}"${k ? '' : ' aria-current="true"'}></button>`).join('')}</div>` : ''}</div>
+      ${st.heroTitle || st.heroText ? `<div class="st-hero-text">${st.heroTitle ? `<h2>${esc(st.heroTitle)}</h2>` : ''}${st.heroText ? `<p>${esc(st.heroText)}</p>` : ''}<a class="st-btn" href="#productos">Ver productos</a></div>` : ''}`;
+    const track = $('stHeroTrack');
+    const go = k => track.scrollTo({ left: track.clientWidth * k, behavior: 'smooth' });
+    track.addEventListener('scroll', () => {
+      const k = Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+      h.querySelectorAll('[data-hero-dot]').forEach((b, j) => b.toggleAttribute('aria-current', j === k));
+    }, { passive: true });
+    h.addEventListener('click', e => { const d = e.target.closest('[data-hero-dot]'); if (d) go(Number(d.dataset.heroDot)); });
+    clearInterval(heroTimer);
+    if (hero.length > 1 && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      heroTimer = setInterval(() => {
+        if (document.hidden || h.matches(':hover')) return;
+        const k = Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
+        go((k + 1) % hero.length);
+      }, 5000);
+    }
+  }
+  const ben = (Array.isArray(st.benefits) ? st.benefits : []).filter(b => b?.text).slice(0, 4);
+  $('stBenefits').hidden = !ben.length;
+  $('stBenefits').innerHTML = ben.length ? `<div class="st-benefits-in">${ben.map(b => `<div class="st-benefit"><svg viewBox="0 0 24 24" aria-hidden="true">${BENEFIT_SVG[b.icon] || BENEFIT_SVG.star}</svg><span>${esc(b.text)}</span></div>`).join('')}</div>` : '';
+  const v = vacation();
+  let vb = $('stVacation');
+  if (v && !vb) { vb = document.createElement('div'); vb.id = 'stVacation'; vb.className = 'st-vacation'; $('stMain').prepend(vb); }
+  if (vb) {
+    vb.hidden = !v;
+    if (v) vb.innerHTML = `<b>Estamos de vacaciones${v.until ? ` hasta el ${new Date(`${v.until}T12:00:00`).toLocaleDateString('es-AR', { day: 'numeric', month: 'long' })}` : ''}.</b> ${esc(v.message || 'Podés mirar el catálogo y escribirnos: te respondemos a la vuelta.')}`;
+  }
 }
 
 // ---------- Detalle del producto ----------
@@ -256,9 +333,9 @@ function openProduct(id, push = true) {
       ${priceHtml(i, true)}
       ${s ? `<p class="st-stock${s.out ? ' is-out' : ''}">${esc(s.text)}</p>` : ''}
       ${i.desc ? `<p class="st-desc">${esc(i.desc)}</p>` : ''}
-      ${s?.out ? '' : qtyControls(i, mode)}
+      ${s?.out || vacation() ? '' : qtyControls(i, mode)}
       <div class="st-detail-actions">
-        ${s?.out ? '' : `<button class="st-btn" type="button" id="spAdd" data-id="${esc(i.id)}" data-mode="${mode}">Agregar al pedido</button>`}
+        ${s?.out || vacation() ? '' : `<button class="st-btn" type="button" id="spAdd" data-id="${esc(i.id)}" data-mode="${mode}">Agregar al pedido</button>`}
         ${ask ? `<a class="st-btn is-wa" href="${ask}" target="_blank" rel="noopener noreferrer">Consultar por WhatsApp</a>` : ''}
         <button class="st-btn is-ghost" type="button" id="spShare">Compartir</button>
       </div>
@@ -325,7 +402,7 @@ function renderCart() {
     ${totalTxt ? `<p class="st-total">Total estimado: <b>${totalTxt}</b>${unknown ? '<small> + productos a consultar</small>' : ''}</p>` : ''}
     <label class="st-field">Tu nombre (opcional)<input id="scName" autocomplete="name" maxlength="60" value="${esc(localStorage.getItem('stockvoz_pedido_nombre') || '')}"></label>
     <label class="st-field">Comentario (opcional)<textarea id="scNote" rows="2" maxlength="300" placeholder="Ej.: retiro por el local / envío a…"></textarea></label>
-    ${n ? '<button class="st-btn is-wa" type="button" id="scSend">Enviar pedido por WhatsApp</button>' : '<p class="st-empty">Este comercio todavía no cargó su WhatsApp.</p>'}
+    ${vacation() ? `<p class="st-empty">Estamos de vacaciones: por ahora no tomamos pedidos.</p>` : n ? '<button class="st-btn is-wa" type="button" id="scSend">Enviar pedido por WhatsApp</button>' : '<p class="st-empty">Este comercio todavía no cargó su WhatsApp.</p>'}
     <p class="st-hint">Se abre WhatsApp con el pedido escrito. El comercio te confirma precio final, stock y entrega.</p>`
     : '<p class="st-empty">Tu pedido está vacío. Tocá “Agregar” en los productos que te interesan.</p>'}`;
 }
@@ -369,14 +446,48 @@ function showState(title, text) {
 }
 
 // ---------- Inicio ----------
+// Color de texto que se lee sobre el color principal (negro o blanco).
+function inkFor(hex) {
+  const n = parseInt(hex.slice(1), 16), r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) > 160 ? '#111111' : '#ffffff';
+}
+// Cada estilo trae sus letras (Google Fonts, solo las del estilo elegido) y algunos textos propios.
+const THEMES = {
+  clasico: { fonts: 'family=Manrope:wght@400;500;600;700;800', eyebrow: 'Catálogo', name: 'Clásico' },
+  urbano: { fonts: 'family=Archivo+Black&family=Archivo:wght@400;500;600;700', eyebrow: 'Shop', name: 'Urbano' },
+  boutique: { fonts: 'family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500;1,600&family=Jost:wght@300;400;500;600', eyebrow: 'Colección', name: 'Boutique' },
+  recreo: { fonts: 'family=Baloo+2:wght@600;700;800&family=Nunito:wght@500;600;700;800', eyebrow: '¡Mirá todo!', name: 'Recreo' },
+};
+function loadFonts(theme) {
+  const href = `https://fonts.googleapis.com/css2?${THEMES[theme].fonts}&display=swap`;
+  if (document.querySelector(`link[data-fonts="${theme}"]`)) return;
+  const l = document.createElement('link');
+  l.rel = 'stylesheet'; l.href = href; l.dataset.fonts = theme;
+  document.head.append(l);
+}
 function apply() {
   const st = shop.store || {};
-  document.body.className = `theme-${/^[a-z]+$/.test(st.theme || '') ? st.theme : 'clasico'}`;
+  // ?estilo=urbano: el comerciante prueba un estilo desde "Mi tienda" antes de guardarlo.
+  const tryTheme = new URLSearchParams(location.search).get('estilo');
+  const theme = THEMES[tryTheme] ? tryTheme : THEMES[st.theme] ? st.theme : 'clasico';
+  document.body.className = `theme-${theme}`;
+  loadFonts(theme);
+  $('stEyebrow').textContent = THEMES[theme].eyebrow;
+  if (THEMES[tryTheme] && !$('stTry')) {
+    const p = document.createElement('div');
+    p.id = 'stTry'; p.className = 'st-try';
+    p.innerHTML = `Vista previa del estilo <b>${esc(THEMES[theme].name)}</b> · para usarlo, elegilo en Mi tienda y guardá`;
+    document.body.append(p);
+  }
+  if (/^#[0-9a-f]{6}$/i.test(st.accent || '') && !THEMES[tryTheme]) {
+    document.documentElement.style.setProperty('--accent', st.accent);
+    document.documentElement.style.setProperty('--accent-ink', inkFor(st.accent));
+  }
   document.title = shop.name;
-  $('stName').textContent = shop.name;
   const desc = st.about || `Catálogo de ${shop.name}. Consultas y pedidos por WhatsApp.`;
   document.querySelector('meta[name="description"]').content = desc;
-  if (st.promo) {
+  renderTop();
+  if (st.promo && st.promoOn !== false) {
     const parts = String(st.promo).split('|').map(s => s.trim()).filter(Boolean);
     $('stPromoTrack').innerHTML = [...parts, ...parts, ...parts, ...parts].map(p => `<span>${esc(p)}</span>`).join('');
     $('stPromo').hidden = false;
