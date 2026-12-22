@@ -5,7 +5,7 @@ import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 
 const OUT = 'dist';
 // Lo que se publica. Quedan fuera: supabase/, scripts/, README.md, package.json, los módulos sueltos de js/, etc.
-const STATIC = ['index.html', 'admin.html', 'terminos.html', 'tienda.html', 'manifest.webmanifest', 'favicon.ico', 'icons', 'assets'];
+const STATIC = ['index.html', 'admin.html', 'terminos.html', 'tienda.html', 'comprobante.html', 'manifest.webmanifest', 'favicon.ico', 'icons', 'assets'];
 const BANNER = `/*! StockVoz · © ${new Date().getFullYear()} Ingeniero Emprendedor (molderia-digital.com). Todos los derechos reservados. Prohibida su copia, modificación o distribución sin autorización escrita. */`;
 const min = async (src, loader) => (await transform(src, { loader, minify: true, legalComments: 'none', banner: BANNER, target: loader === 'css' ? ['chrome100', 'safari15'] : 'es2022' })).code;
 
@@ -15,7 +15,7 @@ for (const p of STATIC) await cp(p, `${OUT}/${p}`, { recursive: true });
 
 // Cada página queda en un solo archivo: todos los módulos unidos y con nombres internos acortados.
 await build({
-  entryPoints: ['js/app.js', 'js/admin.js', 'js/tienda.js'],
+  entryPoints: ['js/app.js', 'js/admin.js', 'js/tienda.js', 'js/comprobante.js'],
   outdir: `${OUT}/js`,
   bundle: true,
   format: 'esm',
@@ -28,6 +28,7 @@ await build({
 
 await writeFile(`${OUT}/css/styles.css`, await min(await readFile('css/styles.css', 'utf8'), 'css'));
 await writeFile(`${OUT}/css/tienda.css`, await min(await readFile('css/tienda.css', 'utf8'), 'css'));
+await writeFile(`${OUT}/css/comprobante.css`, await min(await readFile('css/comprobante.css', 'utf8'), 'css'));
 
 // El service worker solo debe guardar los archivos que existen en la versión publicada.
 const sw = (await readFile('sw.js', 'utf8')).replace(/'\.\/js\/(?!app\.js|admin\.js|tienda\.js)[\w-]+\.js',\s*/g, '');

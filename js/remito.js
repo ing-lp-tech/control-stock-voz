@@ -29,7 +29,11 @@ function serialText(serials = []) {
   }).join(' · ');
 }
 
-export async function buildRemitoPDF(remito, { business = '', owner = '' } = {}) {
+// Tamaño de una imagen en data: (para el logo del comprobante).
+const imageSize = src => new Promise(res => { const i = new Image(); i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = () => res(null); i.src = src; });
+
+// doc: datos del comprobante que edita la dueña en Cuenta (nombre, CUIT, dirección, teléfono, email, logo, pie, firma).
+export async function buildRemitoPDF(remito, { business = '', owner = '', doc: biz = {} } = {}) {
   const fmtM = n => fmtMoney(remito, n);
   if (!window.jspdf) await loadScript(JSPDF_URL);
   const { jsPDF } = window.jspdf;
@@ -38,17 +42,33 @@ export async function buildRemitoPDF(remito, { business = '', owner = '' } = {})
   const priced = !!remito.priced;
   const title = priced ? (remito.kind === 'entrada' ? 'COMPRA' : 'COMPROBANTE DE VENTA') : remito.kind === 'entrada' ? 'REMITO DE ENTRADA' : 'REMITO';
   const date = new Date(remito.at);
+  const name = biz.name || business || 'Mi negocio';
+  const details = [biz.taxId && `CUIT: ${biz.taxId}`, biz.address, [biz.phone && `Tel: ${biz.phone}`, biz.email].filter(Boolean).join(' · '), owner && !biz.name && `Responsable: ${owner}`].filter(Boolean).map(clean);
+  // Logo: hasta 60 × 18 mm, sin deformarlo.
+  let logo = null;
+  if (/^data:image\/(png|jpeg);base64,/.test(biz.logo || '')) {
+    const sz = await imageSize(biz.logo);
+    if (sz?.w && sz?.h) { const k = Math.min(60 / sz.w, 18 / sz.h); logo = { src: biz.logo, type: biz.logo.startsWith('data:image/png') ? 'PNG' : 'JPEG', w: sz.w * k, h: sz.h * k }; }
+  }
   let y = M;
 
   const header = () => {
-    doc.setTextColor(...ink).setFont('helvetica', 'bold').setFontSize(18).text(clean(business || 'Mi negocio'), M, y + 6);
-    doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(...muted).text(clean(owner ? `Responsable: ${owner}` : ''), M, y + 12);
-    doc.setTextColor(...ink).setFont('helvetica', 'bold').setFontSize(13).text(title, W - M, y + 5, { align: 'right' });
-    doc.setFontSize(16).text(remitoCode(remito), W - M, y + 12, { align: 'right' });
+    const top = y;
+    let ly = y;
+    if (logo) { try { doc.addImage(logo.src, logo.type, M, ly, logo.w, logo.h, 'logo', 'FAST'); ly += logo.h + 3; } catch { /* logo inválido: solo el nombre */ } }
+    doc.setTextColor(...ink).setFont('helvetica', 'bold').setFontSize(logo ? 13 : 18);
+    const nameLines = doc.splitTextToSize(clean(name), 110);
+    doc.text(nameLines, M, ly + (logo ? 4 : 6));
+    ly += (logo ? 4 : 6) + (nameLines.length - 1) * 6;
+    doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(...muted);
+    details.forEach((t, i) => doc.text(doc.splitTextToSize(t, 110)[0], M, ly + 5 + i * 4.2));
+    ly += 5 + details.length * 4.2;
+    doc.setTextColor(...ink).setFont('helvetica', 'bold').setFontSize(13).text(title, W - M, top + 5, { align: 'right' });
+    doc.setFontSize(16).text(remitoCode(remito), W - M, top + 12, { align: 'right' });
     doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(...muted)
-      .text(clean(`${date.toLocaleDateString('es-AR')} ${date.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}`), W - M, y + 17, { align: 'right' })
-      .text('Documento no válido como factura', W - M, y + 21, { align: 'right' });
-    y += 28;
+      .text(clean(`${date.toLocaleDateString('es-AR')} ${date.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}`), W - M, top + 17, { align: 'right' })
+      .text('Documento no válido como factura', W - M, top + 21, { align: 'right' });
+    y = Math.max(top + 28, ly + 2);
     doc.setDrawColor(...line).setLineWidth(0.3).line(M, y, W - M, y);
     y += 6;
   };
@@ -116,13 +136,22 @@ export async function buildRemitoPDF(remito, { business = '', owner = '' } = {})
     doc.text(n, M, y); y += n.length * 4.5 + 4;
   }
   if (remito.by) { doc.setFontSize(9).setTextColor(...muted).text(clean(`Preparado por: @${remito.by}`), M, y); y += 6; }
+  // Mensaje al pie (lo escribe la dueña: "¡Gracias por tu compra!", datos para transferir, cambios…).
+  if (biz.footer) {
+    if (y > 255) { doc.addPage(); y = M + 10; }
+    const f = doc.splitTextToSize(clean(biz.footer), W - 2 * M);
+    doc.setFont('helvetica', 'bold').setFontSize(10).setTextColor(...ink).text(f, W / 2, y + 6, { align: 'center' });
+    y += 8 + f.length * 4.6;
+  }
 
-  // Firmas
-  if (y > 250) { doc.addPage(); y = M + 10; }
-  y = Math.max(y + 18, 250);
-  doc.setDrawColor(...muted).setLineWidth(0.3);
-  [[M, 'Firma'], [M + 62, 'Aclaración'], [M + 124, 'DNI']].forEach(([x, t]) => { doc.line(x, y, x + 54, y); doc.setFontSize(8.5).setTextColor(...muted).text(t, x, y + 4.5); });
-  doc.setFontSize(8).text(remito.kind === 'entrada' ? 'Recibí la mercadería detallada.' : 'Recibí conforme la mercadería detallada.', M, y + 11);
+  // Firmas (se pueden quitar en Cuenta → Datos del comprobante)
+  if (biz.signature !== false) {
+    if (y > 250) { doc.addPage(); y = M + 10; }
+    y = Math.max(y + 18, 250);
+    doc.setDrawColor(...muted).setLineWidth(0.3);
+    [[M, 'Firma'], [M + 62, 'Aclaración'], [M + 124, 'DNI']].forEach(([x, t]) => { doc.line(x, y, x + 54, y); doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(...muted).text(t, x, y + 4.5); });
+    doc.setFontSize(8).text(remito.kind === 'entrada' ? 'Recibí la mercadería detallada.' : 'Recibí conforme la mercadería detallada.', M, y + 11);
+  }
   const pages = doc.getNumberOfPages();
   for (let p = 1; p <= pages; p++) { doc.setPage(p); doc.setFontSize(7.5).setTextColor(...muted).text(`${remitoCode(remito)} · página ${p} de ${pages} · StockVoz`, W / 2, 290, { align: 'center' }); }
   return doc.output('blob');
@@ -131,7 +160,9 @@ export async function buildRemitoPDF(remito, { business = '', owner = '' } = {})
 export const remitoFileName = r => `${r.priced ? (r.kind === 'entrada' ? 'Compra' : 'Venta') : 'Remito'}_${remitoCode(r)}${r.contact?.name ? '_' + r.contact.name.replace(/[^\w]+/g, '_').slice(0, 30) : ''}.pdf`;
 
 // Detalle del comprobante como mensaje de WhatsApp: cada producto, cantidades, precios y total.
-export function remitoText(remito, { business = '' } = {}) {
+// link: dirección para ver y descargar el PDF (se agrega al final del mensaje).
+export function remitoText(remito, { business = '', doc: biz = {}, link = null } = {}) {
+  business = biz.name || business;
   const fmtM = n => fmtMoney(remito, n), d = new Date(remito.at);
   const kind = remito.priced ? (remito.kind === 'entrada' ? 'Compra' : 'Comprobante de venta') : remito.kind === 'entrada' ? 'Remito de entrada' : 'Remito';
   const units = remito.lines.reduce((s, l) => s + (Number(l.units) || 0), 0);
@@ -147,25 +178,47 @@ export function remitoText(remito, { business = '' } = {}) {
     if (remito.payment) out.push(`Forma de pago: ${PAYMENTS[remito.payment] || ''}`);
   }
   if (remito.note) out.push(`Observaciones: ${remito.note}`);
+  if (link) out.push('', `📄 Comprobante en PDF: ${link}`);
   return out.join('\n');
 }
 
-// Compartir. Con un número de WhatsApp: abre ese chat con el detalle escrito (en la computadora también
-// descarga el PDF para adjuntarlo). Sin número: en el celular abre el menú para compartir el PDF; en la
-// computadora descarga el PDF y abre WhatsApp con el mensaje.
-export async function shareRemito(remito, opts) {
+// Compartir.
+// · Con un número de WhatsApp: se abre ESE chat con el detalle escrito y un link para ver y descargar el PDF
+//   (WhatsApp no deja adjuntar archivos desde un link; el link hace que el PDF llegue igual, al número correcto).
+//   opts.link(remito) crea el link; si no se puede (sin conexión), va solo el detalle.
+// · Sin número: en el celular se abre el menú de compartir con el PDF; en la computadora se descarga el PDF y se
+//   abre WhatsApp con el mensaje para elegir el chat.
+export async function shareRemito(remito, opts = {}) {
   const phone = waNumber(remito.phone || remito.contact?.phone), mobile = matchMedia('(pointer: coarse)').matches;
-  // Se abre antes de generar el PDF para que el navegador no lo bloquee como ventana emergente.
-  if (phone && mobile) { window.open(waLink(phone, remitoText(remito, opts)), '_blank', 'noopener'); return 'chat'; }
+  if (phone) {
+    // La ventana se abre ya, dentro del toque: si se abriera después de esperar, el navegador la bloquearía.
+    const w = window.open('', '_blank');
+    let link = null;
+    try { link = await opts.link?.(remito); } catch { link = null; }
+    const url = waLink(phone, remitoText(remito, { ...opts, link }));
+    if (w && !w.closed) { try { w.opener = null; } catch { /* sin acceso */ } w.location.href = url; } else window.open(url, '_blank', 'noopener');
+    return link ? 'chat-link' : 'chat';
+  }
   const blob = await buildRemitoPDF(remito, opts), fmtM = n => fmtMoney(remito, n);
   const file = new File([blob], remitoFileName(remito), { type: 'application/pdf' });
   const text = `Hola${remito.contact?.name ? ' ' + remito.contact.name : ''}, te envío ${remito.priced ? 'el comprobante' : 'el remito'} ${remitoCode(remito)} (${remito.lines.length} artículo${remito.lines.length === 1 ? '' : 's'}${remito.priced ? `, total ${fmtM(remito.total)}` : ''}).`;
-  if (!phone && mobile && navigator.canShare?.({ files: [file] })) {
+  if (mobile && navigator.canShare?.({ files: [file] })) {
     try { await navigator.share({ files: [file], title: remitoCode(remito), text }); return 'shared'; }
     catch (e) { if (e?.name === 'AbortError') return 'cancelled'; }
   }
   download(blob, file.name);
-  window.open(phone ? waLink(phone, remitoText(remito, opts)) : `https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  return 'downloaded';
+}
+// Mandar el PDF como archivo (menú de compartir del celular: se elige WhatsApp y el chat). Si no se puede, se descarga.
+export async function sharePdfFile(remito, opts = {}) {
+  const blob = await buildRemitoPDF(remito, opts);
+  const file = new File([blob], remitoFileName(remito), { type: 'application/pdf' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: remitoCode(remito) }); return 'shared'; }
+    catch (e) { if (e?.name === 'AbortError') return 'cancelled'; }
+  }
+  download(blob, file.name);
   return 'downloaded';
 }
 export async function downloadRemito(remito, opts) {

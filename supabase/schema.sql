@@ -167,6 +167,21 @@ create table if not exists public.sv_store_stats (
 alter table public.sv_store_stats enable row level security;
 revoke all on public.sv_store_stats from anon, authenticated;
 
+-- Comprobantes compartidos (v7.5): link público /c/<token> para ver y descargar el PDF de una venta o remito.
+-- Se guarda una copia del comprobante al mandarlo por WhatsApp (unos pocos KB). Se borran solos al año.
+create table if not exists public.sv_receipts (
+  token      text primary key,
+  owner_id   uuid not null references public.sv_users(id) on delete cascade,
+  remito_id  text not null,
+  data       jsonb not null,
+  views      int  not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create unique index if not exists sv_receipts_remito_idx on public.sv_receipts(owner_id, remito_id);
+alter table public.sv_receipts enable row level security;
+revoke all on public.sv_receipts from anon, authenticated;
+
 -- ---------------------------------------------------------------------
 -- 2. Funciones internas (no expuestas a la API)
 -- ---------------------------------------------------------------------
@@ -534,6 +549,61 @@ begin
         where jsonb_typeof(i) = 'object' and jsonb_typeof(i->'photos') = 'array' and (i->'photos') ? p.id::text);
   end if;
   return json_build_object('ok', true, 'rev', v_rev);
+end $$;
+
+-- Nombre del negocio (sale en los comprobantes, en la tienda y en la app). Solo el dueño.
+create or replace function public.sv_set_business(p_token text, p_business text)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_uid uuid; v_role text; v_biz text := left(regexp_replace(trim(coalesce(p_business, '')), '\s+', ' ', 'g'), 80);
+begin
+  select c.user_id, c.role into v_uid, v_role from sv_ctx(p_token) c;
+  if v_uid is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
+  if v_role <> 'owner' then return json_build_object('ok', false, 'error', 'owner_only'); end if;
+  update sv_users set business = v_biz where id = v_uid;
+  update sv_users set business = v_biz where owner_id = v_uid;   -- los empleados ven el mismo nombre
+  return json_build_object('ok', true, 'business', v_biz);
+end $$;
+
+-- ---- Comprobante compartido por link ----
+-- p_remito: el comprobante tal cual está en la app. Devuelve el token del link (siempre el mismo para ese comprobante).
+create or replace function public.sv_receipt_link(p_token text, p_remito jsonb)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare v_data uuid; v_id text := left(coalesce(p_remito->>'id', ''), 64); v_tok text;
+begin
+  select c.data_id into v_data from sv_ctx(p_token) c;
+  if v_data is null then return json_build_object('ok', false, 'error', 'session_invalid'); end if;
+  if jsonb_typeof(p_remito) <> 'object' or v_id = '' or jsonb_typeof(p_remito->'lines') <> 'array' or pg_column_size(p_remito) > 60000 then
+    return json_build_object('ok', false, 'error', 'invalid_payload');
+  end if;
+  if (select count(*) from sv_receipts where owner_id = v_data and created_at > now() - interval '1 hour') >= 300 then
+    return json_build_object('ok', false, 'error', 'too_many');
+  end if;
+  delete from sv_receipts where owner_id = v_data and updated_at < now() - interval '365 days';
+  select token into v_tok from sv_receipts where owner_id = v_data and remito_id = v_id;
+  if v_tok is null then
+    v_tok := translate(encode(extensions.gen_random_bytes(12), 'base64'), '+/=', '-_');
+    insert into sv_receipts(token, owner_id, remito_id, data) values (v_tok, v_data, v_id, p_remito);
+  else
+    update sv_receipts set data = p_remito, updated_at = now() where token = v_tok;
+  end if;
+  return json_build_object('ok', true, 'link', v_tok);
+end $$;
+
+-- Lo ve cualquiera que tenga el link (sin sesión): el comprobante y los datos del negocio para armar el PDF.
+create or replace function public.sv_receipt_get(p_link text)
+returns json language plpgsql security definer set search_path = public, extensions as $$
+declare r sv_receipts; u sv_users; d sv_data;
+begin
+  if coalesce(p_link, '') !~ '^[A-Za-z0-9_-]{8,40}$' then return json_build_object('ok', false, 'error', 'not_found'); end if;
+  select * into r from sv_receipts where token = p_link;
+  if r.token is null then return json_build_object('ok', false, 'error', 'not_found'); end if;
+  select * into u from sv_users where id = r.owner_id;
+  if u.status <> 'approved' then return json_build_object('ok', false, 'error', 'not_found'); end if;
+  select * into d from sv_data where user_id = r.owner_id;
+  update sv_receipts set views = views + 1 where token = p_link;
+  return json_build_object('ok', true, 'remito', r.data,
+    'business', coalesce(nullif(u.business, ''), nullif(u.full_name, ''), u.username), 'owner', u.full_name,
+    'doc', coalesce(d.extra->'settings'->'doc', '{}'::jsonb));
 end $$;
 
 -- ---------------------------------------------------------------------
@@ -1192,6 +1262,9 @@ grant execute on function public.sv_store_get(text) to anon, authenticated;
 grant execute on function public.sv_store_photo(uuid) to anon, authenticated;
 grant execute on function public.sv_store_meta(text) to anon, authenticated;
 grant execute on function public.sv_store_hit(text, text, text) to anon, authenticated;
+grant execute on function public.sv_set_business(text, text) to anon, authenticated;
+grant execute on function public.sv_receipt_link(text, jsonb) to anon, authenticated;
+grant execute on function public.sv_receipt_get(text) to anon, authenticated;
 grant execute on function public.sv_order_add(text, jsonb, text, text) to anon, authenticated;
 grant execute on function public.sv_orders_list(text) to anon, authenticated;
 grant execute on function public.sv_order_set(text, uuid, text, text) to anon, authenticated;

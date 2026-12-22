@@ -82,6 +82,21 @@ let priceGate = () => true;
 export const setPriceGate = fn => { priceGate = fn; };
 export const pricesOn = () => !!state.extra.settings?.prices && priceGate();
 const saveSettings = patch => { state.extra.settings = { ...state.extra.settings, ...patch, updatedAt: nowIso() }; };
+// ---------- Datos del comprobante (encabezado y pie del PDF de ventas y remitos) ----------
+// { name, taxId, address, phone, email, footer, signature, logo (imagen PNG/JPEG chica, en data:) }. Lo edita la dueña.
+export const docSettings = () => { const d = state.extra.settings?.doc; return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; };
+const DOC_LOGO = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/;
+export function saveDocSettings(p = {}) {
+  const d = { ...docSettings() };
+  for (const [k, n] of [['name', 80], ['taxId', 40], ['address', 160], ['phone', 40], ['email', 120], ['footer', 200]]) {
+    if (k in p) { const v = String(p[k] ?? '').replace(/\s+/g, ' ').trim().slice(0, n); if (v) d[k] = v; else delete d[k]; }
+  }
+  if ('signature' in p) d.signature = !!p.signature;
+  if ('logo' in p) { if (DOC_LOGO.test(p.logo || '') && p.logo.length <= 90000) d.logo = p.logo; else delete d.logo; }
+  saveSettings({ doc: d });
+  commit('settings');
+  return d;
+}
 export function setPricesEnabled(on) {
   saveSettings({ prices: !!on });
   commit('settings');

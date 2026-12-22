@@ -1630,3 +1630,9 @@ dialog.modal.fr-dialog { width: min(560px, calc(100vw - 16px)); }
 .odc-tip span { color: var(--muted); }
 .odc-x { grid-column: 2; display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); padding-top: 4px; font-size: 10.5px; color: var(--muted); text-align: center; white-space: nowrap; }
 .odc-x span { overflow: visible; }
+
+/* ---------- Datos del comprobante ---------- */
+.doc-logo { display: grid; gap: 8px; }
+.doc-logo-prev { display: grid; place-items: center; min-height: 72px; padding: 10px 14px; border-radius: var(--r); border: 1px dashed var(--border-2); background: #fff; }
+.doc-logo-prev img { max-height: 56px; max-width: 100%; object-fit: contain; }
+.doc-logo-prev .muted { color: #6b6d73; }

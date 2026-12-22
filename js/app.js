@@ -15,7 +15,7 @@ import { initHardwareScanner, startCamera } from './scanner.js';
 import * as L from './labels.js';
 import * as IO from './io.js';
 import * as R from './reports.js';
-import { shareRemito, downloadRemito, waNumber } from './remito.js';
+import { shareRemito, sharePdfFile, downloadRemito, buildRemitoPDF, waNumber } from './remito.js';
 
 const { state } = S;
 
@@ -106,7 +106,7 @@ const onEnter = {
   etiquetas: () => { renderLabelList(); renderLabelPreview(); },
   historial: renderHistory,
   datos: renderStorageInfo,
-  cuenta: renderAccount,
+  cuenta: () => { renderAccount(); renderDocSettings(); },
   tienda: renderMyStore,
   pedidos: () => renderOrdersView(),
   clientes: renderContacts,
@@ -2349,6 +2349,104 @@ function initOrders() {
   renderOrdersBadge();
 }
 
+// =========================================================
+// Datos del comprobante (Cuenta): encabezado y pie del PDF de ventas y remitos
+// =========================================================
+let docLogoTmp; // undefined = sin cambios · null = quitar · 'data:…' = logo nuevo
+const docForm = () => ({ name: byId('docName').value, taxId: byId('docTax').value, address: byId('docAddress').value, phone: byId('docPhone').value,
+  email: byId('docEmail').value, footer: byId('docFooter').value, signature: byId('docSign').checked,
+  logo: docLogoTmp === undefined ? S.docSettings().logo : docLogoTmp });
+function renderDocSettings() {
+  const d = S.docSettings();
+  byId('docName').value = d.name || cloud.getSession()?.business || '';
+  byId('docTax').value = d.taxId || '';
+  byId('docAddress').value = d.address || '';
+  byId('docPhone').value = d.phone || '';
+  byId('docEmail').value = d.email || '';
+  byId('docFooter').value = d.footer || '';
+  byId('docSign').checked = d.signature !== false;
+  docLogoTmp = undefined;
+  renderDocLogo();
+}
+function renderDocLogo() {
+  const src = docLogoTmp === undefined ? S.docSettings().logo : docLogoTmp, store = shopOn() && S.storeConfig().logo;
+  byId('docLogo').innerHTML = `<span class="label">Logo <small class="muted">· opcional · horizontal, PNG con fondo transparente o JPG con fondo blanco</small></span>
+    <div class="doc-logo-prev">${src ? `<img src="${src}" alt="Logo del comprobante">` : '<span class="muted small">Sin logo: arriba se ve solo el nombre</span>'}</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" type="button" id="docLogoUp">${icon('upload', 'sm')}${src ? 'Cambiar logo' : 'Subir logo'}</button>
+      ${store && !src ? `<button class="btn btn-ghost btn-sm" type="button" id="docLogoStore">${icon('store', 'sm')}Usar el de mi tienda</button>` : ''}
+      ${src ? `<button class="btn btn-ghost btn-sm danger-text" type="button" id="docLogoDel">${icon('trash', 'sm')}Quitar</button>` : ''}</div>`;
+}
+// El logo se guarda chico (máx. 600 × 200 px) dentro de los datos de la cuenta: PNG si tiene transparencia, si no JPG.
+async function logoDataUrl(source) {
+  const img = await P.loadImage(source);
+  const k = Math.min(1, 600 / img.width, 200 / img.height), w = Math.max(1, Math.round(img.width * k)), h = Math.max(1, Math.round(img.height * k));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d');
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(img, 0, 0, w, h);
+  img.close?.();
+  let url = c.toDataURL('image/png');
+  if (url.length > 80000) {
+    const j = document.createElement('canvas');
+    j.width = w; j.height = h;
+    const y = j.getContext('2d');
+    y.fillStyle = '#fff'; y.fillRect(0, 0, w, h); y.drawImage(c, 0, 0);
+    url = j.toDataURL('image/jpeg', 0.85);
+  }
+  if (url.length > 88000) throw new Error('El logo es muy pesado. Probá con uno más simple o más chico.');
+  return url;
+}
+async function docLogoFrom(source) {
+  try { docLogoTmp = await logoDataUrl(source); renderDocLogo(); toast('Logo listo: tocá Guardar para usarlo en los comprobantes.', 'info'); }
+  catch (e) { toast(e.message || 'No se pudo leer la imagen.', 'error'); }
+}
+async function saveDocSettings(e) {
+  e.preventDefault();
+  const f = docForm(), s = cloud.getSession();
+  S.saveDocSettings(f);
+  docLogoTmp = undefined;
+  // El nombre también es el de la cuenta: se ve en la tienda online y en la app de los empleados.
+  const name = txt(f.name);
+  if (s?.token && cloud.isOwner() && name && name !== s.business) {
+    try { await cloud.setBusiness(name); }
+    catch (er) { toast(`Los comprobantes ya usan el nombre nuevo, pero no se pudo cambiar en la nube (${er.message}).`, 'warn'); }
+  }
+  cloud.pushNow();
+  renderDocSettings();
+  toast('Datos del comprobante guardados');
+  flashDone(byId('docSave'));
+}
+// PDF de ejemplo con lo que está escrito (aunque todavía no se haya guardado).
+async function previewDocPdf() {
+  const w = window.open('', '_blank');
+  const last = state.extra.remitos.find(r => !r.voided && r.kind !== 'entrada');
+  const sample = last || { id: 'ejemplo', number: (state.extra.remitoSeq || 0) + 1, kind: 'salida', at: new Date().toISOString(), priced: S.pricesOn(), currency: saleCur('venta'),
+    contact: { name: 'Cliente de ejemplo', phone: '11 2345 6789' }, payment: '', discount: 0, subtotal: 24000, total: 24000, note: 'Ejemplo: así se ve tu comprobante',
+    lines: [{ sku: 'REM001', name: 'Remera oversize', qty: 2, unit: 'unidades', units: 2, price: 12000, per: 'unit', amount: 24000 }] };
+  try {
+    const blob = await buildRemitoPDF(sample, { ...remitoOpts(), doc: { ...docForm(), name: txt(byId('docName').value) } });
+    const url = URL.createObjectURL(blob);
+    if (w && !w.closed) w.location.href = url; else window.open(url, '_blank');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (er) { w?.close(); toast(er.message || 'No se pudo generar el PDF.', 'error'); }
+}
+function initDocSettings() {
+  byId('docForm').addEventListener('submit', saveDocSettings);
+  byId('docPreview').onclick = previewDocPdf;
+  byId('docLogo').addEventListener('click', async e => {
+    if (e.target.closest('#docLogoUp')) byId('docLogoFile').click();
+    if (e.target.closest('#docLogoDel')) { docLogoTmp = null; renderDocLogo(); }
+    if (e.target.closest('#docLogoStore')) {
+      const id = S.storeConfig().logo, urls = await P.photoUrls([id]).catch(() => ({}));
+      if (!urls[id]) { toast('No se pudo cargar el logo de la tienda.', 'error'); return; }
+      const blob = await (await fetch(urls[id])).blob();
+      docLogoFrom(new File([blob], 'logo.webp', { type: blob.type }));
+    }
+  });
+  byId('docLogoFile').addEventListener('change', e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) docLogoFrom(f); });
+}
+
 // Acciones masivas
 const BULK_FIELDS = { brand: 'Marca', type: 'Prenda / tipo', stockType: 'Tipo de stock', minStock: 'Stock mínimo', unitName: 'Unidad de stock', displayUnit: 'Se vende por docena o por unidad' };
 function openBulkEdit() {
@@ -3116,9 +3214,7 @@ function openRemitoView(id) {
   // El número se puede cambiar para mandarlo a otra persona; arranca con el del cliente.
   byId('rvPhone').value = r.phone || r.contact?.phone || '';
   const share = canSharePdf();
-  byId('rvSendHint').textContent = !matchMedia('(pointer: coarse)').matches ? 'Se abre el chat con el detalle de la venta y se descarga el PDF para adjuntarlo.'
-    : share ? 'Se abre el chat con el detalle de la venta. Para mandar el PDF tocá "Compartir" y elegí WhatsApp.'
-    : 'Se abre el chat con el detalle de la venta. El PDF lo podés descargar abajo.';
+  byId('rvSendHint').textContent = `Se abre el chat con el detalle y un link para ver y descargar el PDF.${share ? ' Para mandar el archivo PDF, tocá "Compartir".' : ''}`;
   byId('rvShare').hidden = !share;
   byId('remitoView').showModal();
 }
@@ -3139,7 +3235,7 @@ async function sendRemitoTo(e) {
   busy(btn, true);
   try {
     const how = await shareRemito({ ...r, phone }, remitoOpts());
-    toast(how === 'chat' ? 'Se abrió el chat de WhatsApp con el detalle' : how === 'downloaded' ? 'PDF descargado. Adjuntalo en el chat de WhatsApp que se abrió.' : 'Enviado', 'info');
+    sentToast(r, how);
   } catch (er) { toast(er.message || 'No se pudo generar el PDF.', 'error'); }
   finally { busy(btn, false); }
 }
@@ -3248,7 +3344,25 @@ function renderRemitosList() {
 // =========================================================
 // Remitos
 // =========================================================
-const remitoOpts = () => { const s = cloud.getSession(); return { business: s?.business || '', owner: s?.owner?.full_name || s?.fullName || '' }; };
+const remitoOpts = () => { const s = cloud.getSession(); return { business: s?.business || '', owner: s?.owner?.full_name || s?.fullName || '', doc: S.docSettings(), link: receiptLink }; };
+// Link público para ver y descargar el PDF del comprobante (/c/<token>). null si no hay sesión o conexión.
+const receiptUrl = k => (['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? new URL(`./comprobante.html?c=${k}`, location.href).href : new URL(`/c/${k}`, location.href).href);
+async function receiptLink(r) {
+  const token = cloud.getSession()?.token;
+  if (!token) return null;
+  const { entryIds, ...snap } = r;
+  const res = await Promise.race([cloud.rpc('sv_receipt_link', { p_token: token, p_remito: snap }), new Promise(ok => setTimeout(() => ok(null), 6000))]);
+  return res?.link ? receiptUrl(res.link) : null;
+}
+// Después de abrir el chat con el link: en el celular se puede mandar además el PDF como archivo.
+function sentToast(remito, how) {
+  const code = S.remitoCode(remito);
+  const msg = how === 'chat-link' ? `${code}: se abrió WhatsApp con el detalle y el link del PDF`
+    : how === 'chat' ? `${code}: se abrió WhatsApp con el detalle (sin conexión no se pudo crear el link del PDF)`
+    : how === 'downloaded' ? `${code} descargado. Adjuntalo en el chat de WhatsApp que se abrió.` : `${code} compartido`;
+  const file = (how === 'chat-link' || how === 'chat') && canSharePdf();
+  toast(msg, file ? { actionLabel: 'Mandar PDF', duration: 9000, action: () => sharePdfFile(remito, remitoOpts()).catch(er => toast(er.message || 'No se pudo generar el PDF.', 'error')) } : 'info');
+}
 // Agrupa lecturas por código: una línea por producto, con las etiquetas numeradas que se escanearon.
 function linesFromMoves(moves) {
   const map = new Map();
@@ -3548,7 +3662,7 @@ async function sendRemito(e, mode) {
       const how = await shareRemito(remito, remitoOpts());
       // Si se canceló el envío, el diálogo queda abierto para reintentar (el remito ya está numerado).
       if (how === 'cancelled') { toast('Envío cancelado. Podés reintentar o descargar el PDF.', 'info'); return; }
-      toast(how === 'chat' ? `${S.remitoCode(remito)}: se abrió el chat de WhatsApp con el detalle` : how === 'downloaded' ? `${S.remitoCode(remito)} descargado. Adjuntalo en el chat de WhatsApp que se abrió.` : `${S.remitoCode(remito)} compartido`);
+      sentToast(remito, how);
     }
     endScanSession(remito);
     byId('remitoDialog').close();
@@ -3560,7 +3674,7 @@ async function remitoAction(id, action) {
   if (!r) return;
   try {
     if (action === 'pdf') await downloadRemito(r, remitoOpts());
-    else { const how = await shareRemito(r, remitoOpts()); if (how === 'downloaded') toast('PDF descargado. Adjuntalo en el chat de WhatsApp que se abrió.', 'info'); }
+    else sentToast(r, await shareRemito(r, remitoOpts()));
   } catch (er) { toast(er.message || 'No se pudo generar el PDF.', 'error'); }
 }
 
@@ -4363,6 +4477,7 @@ function bindEvents() {
   initShopEdit();
   initMyStore();
   initOrders();
+  initDocSettings();
   document.addEventListener('click', async e => {
     const b = e.target.closest('[data-store-copy]');
     if (!b) return;

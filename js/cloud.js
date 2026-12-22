@@ -93,6 +93,13 @@ function saveSession(s) {
 // Sin sesión (modo local) se puede usar todo, como siempre. Con sesión manda el plan del dueño de la cuenta.
 // Si todavía no se sabe el plan (sesión de antes de esta versión), no se bloquea nada hasta la próxima sincronización.
 export const account = () => session?.account || null;
+// Nombre del negocio (solo el dueño): sale en los comprobantes, la tienda online y la app de los empleados.
+export async function setBusiness(name) {
+  if (!session?.token) throw new CloudError('session_invalid');
+  const r = await rpc('sv_set_business', { p_token: session.token, p_business: name });
+  saveSession({ ...session, business: r.business || '' });
+  return r.business;
+}
 export const planAllows = need => {
   if (!session) return true;
   const p = session.account?.plan;

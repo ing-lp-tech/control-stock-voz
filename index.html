@@ -637,7 +637,8 @@
        <li>En <b>Clientes y proveedores</b> podés crear, editar y ver cuánto se llevó cada cliente.</li>
        <li>Cargá el <b>WhatsApp</b> del cliente para que el remito le llegue directo a su chat.</li>
        <li>Los remitos quedan numerados (R-00001…). Desde la lista de remitos podés volver a descargarlos o reenviarlos.</li>
-       <li>En el celular, «Enviar por WhatsApp» abre el menú para compartir: elegí WhatsApp y el chat. En la computadora se descarga el PDF y se abre el chat para que lo adjuntes.</li>
+       <li>Con el WhatsApp del cliente escrito, «Enviar por WhatsApp» abre su chat con el detalle y un <b>link para ver y descargar el PDF</b>. En el celular, después podés tocar «Mandar PDF» para mandar también el archivo. Sin número, se abre el menú para compartir el PDF (celular) o se descarga (computadora).</li>
+       <li>El nombre, el logo, el CUIT, la dirección y el mensaje al pie del PDF se cambian en <b>Cuenta → Datos del comprobante</b>.</li>
       </ul>
      </details>
 
@@ -882,6 +883,23 @@
     <div class="grid-2" style="align-items:start">
      <div id="accountArea"></div>
      <div class="stack">
+      <div class="card owner-only" id="docCard">
+       <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="file"></i></span><div><h3>Datos del comprobante</h3><p>Lo que sale arriba y abajo del PDF de cada venta y remito</p></div></div></div>
+       <form id="docForm" class="stack" style="gap:12px" novalidate autocomplete="off">
+        <div class="field"><label for="docName">Nombre del negocio</label><input id="docName" class="input" maxlength="80" placeholder="Ej.: Norte Urbano"><p class="hint">Es el título del PDF. También es el nombre de tu tienda online.</p></div>
+        <div class="field doc-logo" id="docLogo"></div>
+        <input type="file" id="docLogoFile" accept="image/png,image/jpeg,image/webp" hidden>
+        <div class="form-grid">
+         <div class="field"><label for="docTax">CUIT / DNI</label><input id="docTax" class="input" maxlength="40" inputmode="numeric" placeholder="Opcional"></div>
+         <div class="field"><label for="docPhone">Teléfono</label><input id="docPhone" class="input" type="tel" maxlength="40" placeholder="Opcional"></div>
+         <div class="field"><label for="docAddress">Dirección</label><input id="docAddress" class="input" maxlength="160" placeholder="Opcional"></div>
+         <div class="field"><label for="docEmail">Email, web o Instagram</label><input id="docEmail" class="input" maxlength="120" placeholder="Opcional"></div>
+        </div>
+        <div class="field"><label for="docFooter">Mensaje al pie</label><input id="docFooter" class="input" maxlength="200" placeholder="Ej.: ¡Gracias por tu compra! · Cambios dentro de los 30 días"><p class="hint">Sirve también para los datos de transferencia (alias o CBU).</p></div>
+        <label class="switch"><input type="checkbox" id="docSign"><span class="track"></span><span>Lugar para firma, aclaración y DNI</span></label>
+        <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn btn-primary" type="submit" id="docSave"><i data-i="check"></i>Guardar</button><button class="btn btn-ghost" type="button" id="docPreview"><i data-i="eye"></i>Ver PDF de ejemplo</button></div>
+       </form>
+      </div>
       <div class="card">
        <div class="card-head"><div class="card-title"><span class="card-icon"><i data-i="sun"></i></span><div><h3>Apariencia</h3><p>Se guarda en este dispositivo</p></div></div></div>
        <div class="segmented" id="themeSeg"><button type="button" data-v="dark"><i data-i="moon"></i>Oscuro</button><button type="button" data-v="light"><i data-i="sun"></i>Claro</button></div>
@@ -1173,7 +1191,7 @@
    <label class="switch price-only" id="rmPricedWrap"><input type="checkbox" id="rmPriced"><span class="track"></span><span id="rmPricedLabel">Con precios</span></label>
    <div class="form-grid">
     <div class="field"><label for="rmContact" id="rmContactLabel">Cliente</label><input id="rmContact" class="input" list="contactList" placeholder="Elegí un cliente" autocomplete="off"></div>
-    <div class="field"><label for="rmPhone">WhatsApp para enviar el detalle</label><input id="rmPhone" class="input" type="tel" inputmode="tel" autocomplete="off" placeholder="Opcional · ej.: 11 2345 6789"></div>
+    <div class="field"><label for="rmPhone">WhatsApp del cliente</label><input id="rmPhone" class="input" type="tel" inputmode="tel" autocomplete="off" placeholder="Opcional · ej.: 11 2345 6789"><p class="hint">Con número, «Enviar por WhatsApp» abre su chat con el detalle y el link del PDF.</p></div>
     <div class="field" id="rmDateField" hidden><label for="rmDate">Fecha de la venta</label><input id="rmDate" class="input" type="date"><p class="hint" id="rmDateHint"></p></div>
     <div class="field"><label for="rmNote">Observaciones</label><input id="rmNote" class="input" maxlength="160" placeholder="Opcional"></div>
    </div>

@@ -6,6 +6,10 @@
     {
       "source": "/t/:slug",
       "destination": "/api/store?slug=:slug"
+    },
+    {
+      "source": "/c/:token",
+      "destination": "/comprobante"
     }
   ],
   "headers": [
