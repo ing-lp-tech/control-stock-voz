@@ -14,6 +14,7 @@ const MESSAGES = {
   username_taken: 'Ese usuario ya existe. Elegí otro.',
   invalid_username: 'El usuario debe tener de 3 a 30 caracteres: letras minúsculas, números, punto, guion o guion bajo.',
   invalid_password: 'La contraseña debe tener entre 6 y 72 caracteres.',
+  weak_password: 'La clave tiene que tener al menos 8 caracteres, una mayúscula, una minúscula y un número, sin espacios.',
   too_many_registrations: 'Hay demasiadas solicitudes nuevas. Probá de nuevo en un rato.',
   session_invalid: 'Tu sesión venció o tu cuenta fue deshabilitada. Ingresá de nuevo.',
   conflict: 'Hay cambios más nuevos en otro dispositivo.',

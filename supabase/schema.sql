@@ -1168,6 +1168,10 @@ declare v_err text := sv_admin_guard(p_token);
 begin
   if v_err is not null then return json_build_object('ok', false, 'error', v_err); end if;
   if length(coalesce(p_password, '')) < 6 or length(p_password) > 72 then return json_build_object('ok', false, 'error', 'invalid_password'); end if;
+  -- Clave nueva puesta por el admin: al menos 8 caracteres, una mayúscula, una minúscula y un número, sin espacios.
+  if length(p_password) < 8 or p_password !~ '[A-ZÁÉÍÓÚÑ]' or p_password !~ '[a-záéíóúñ]' or p_password !~ '[0-9]' or p_password ~ '\s' then
+    return json_build_object('ok', false, 'error', 'weak_password');
+  end if;
   update sv_users set password_hash = extensions.crypt(p_password, extensions.gen_salt('bf', 10)), failed_attempts = 0, locked_until = null,
     pass_vault = case when sv_vault_ok(p_vault) then p_vault end, pass_vault_at = case when sv_vault_ok(p_vault) then now() end
   where id = p_id;

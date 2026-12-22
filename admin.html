@@ -179,6 +179,21 @@
  </form>
 </dialog>
 
+<!-- Elegir la clave nueva de una cuenta (editable) -->
+<dialog class="modal modal-sm" id="npDialog">
+ <form class="modal-inner" id="npForm" novalidate autocomplete="off">
+  <div class="modal-head"><div><h3 id="npTitle">Clave nueva</h3><p class="muted">La clave actual deja de funcionar y se cierran sus sesiones en todos los dispositivos.</p></div><button type="button" class="icon-btn" data-close aria-label="Cerrar"><i data-i="x"></i></button></div>
+  <div class="modal-body stack">
+   <div class="field"><label for="npPass">Clave nueva</label>
+    <div class="input-group"><input id="npPass" class="input mono np-pass" maxlength="72" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+     <button type="button" class="icon-btn bordered" id="npSuggest" title="Sugerir otra" aria-label="Sugerir otra clave"><i data-i="refresh"></i></button></div>
+    <p class="hint">Escribí la que quieras o usá la sugerida. Que sea fácil de dictar por WhatsApp.</p></div>
+   <ul class="pw-rules" id="npRules" aria-live="polite"></ul>
+  </div>
+  <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close>Cancelar</button><button type="submit" class="btn btn-primary" id="npSave"><i data-i="key"></i>Guardar clave</button></div>
+ </form>
+</dialog>
+
 <!-- Clave nueva o guardada de una cuenta -->
 <dialog class="modal modal-sm" id="secretDialog">
  <div class="modal-inner">

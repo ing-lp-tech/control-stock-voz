@@ -3,7 +3,7 @@ import { CONFIG } from './config.js';
 import { rpc, isConfigured, sealPassword } from './cloud.js';
 import {
   byId, $$, esc, icon, hydrateIcons, toast, ask, fmt, txt, busy, flashDone, shake, initInteractions, relTime, initials, waLink, animateNumber,
-  bufToB64, b64ToBuf, PLANS, planName, makePassword,
+  bufToB64, b64ToBuf, PLANS, planName, makePassword, passwordRules,
 } from './utils.js';
 
 const TOKEN_KEY = 'stockvoz_admin';
@@ -223,12 +223,33 @@ async function sealForVault(pass) {
   if (!data.vault_ready) return null;
   try { const v = await call('sv_admin_vault_get'); return await sealPassword(pass, v.pub); } catch { return null; }
 }
-async function newPassword(u) {
-  if (!(await ask({ title: `¿Generar una clave nueva para @${u.username}?`, message: 'La clave actual deja de funcionar y se cierra su sesión en todos los dispositivos. Después se la mandás por WhatsApp.', confirm: 'Generar clave' }))) return;
-  const pass = makePassword();
-  await call('sv_admin_reset_password', { p_id: u.id, p_password: pass, p_vault: await sealForVault(pass) });
-  showSecret(u, pass, { isNew: true });
-  load();
+// Clave nueva: se propone una que cumple las reglas, pero se puede escribir otra. Se guarda recién al confirmar.
+let npUser = null;
+function renderPassRules() {
+  const rules = passwordRules(byId('npPass').value, npUser?.username);
+  byId('npRules').innerHTML = rules.map(r => `<li class="${r.ok ? 'ok' : ''}">${icon(r.ok ? 'check' : 'x', 'sm')}<span>${esc(r.text)}</span></li>`).join('');
+  byId('npSave').disabled = !rules.every(r => r.ok);
+}
+function newPassword(u) {
+  npUser = u;
+  byId('npTitle').textContent = `Clave nueva para @${u.username}`;
+  byId('npPass').value = makePassword();
+  renderPassRules();
+  byId('npDialog').showModal();
+  setTimeout(() => { const i = byId('npPass'); i.focus(); i.select(); }, 60);
+}
+async function saveNewPassword(e) {
+  e.preventDefault();
+  const u = npUser, pass = byId('npPass').value;
+  if (!u || !passwordRules(pass, u.username).every(r => r.ok)) return;
+  const btn = byId('npSave');
+  busy(btn, true);
+  try {
+    await call('sv_admin_reset_password', { p_id: u.id, p_password: pass, p_vault: await sealForVault(pass) });
+    byId('npDialog').close();
+    showSecret(u, pass, { isNew: true });
+    load();
+  } finally { busy(btn, false); }
 }
 async function revealPassword(u) {
   if (!data.vault_ready) return toast('Primero activá la caja fuerte de claves (más abajo, en "Caja fuerte de claves").', 'warn');
@@ -514,6 +535,9 @@ function bind() {
     if (eye) { const inp = eye.previousElementSibling; inp.type = inp.type === 'password' ? 'text' : 'password'; }
   });
   $$('dialog.modal').forEach(d => d.addEventListener('click', e => { if (e.target.closest('[data-close]') || e.target === d) d.close(); }));
+  byId('npForm').addEventListener('submit', e => saveNewPassword(e).catch(er => toast(er.message, 'error')));
+  byId('npPass').addEventListener('input', renderPassRules);
+  byId('npSuggest').onclick = () => { byId('npPass').value = makePassword(); renderPassRules(); byId('npPass').focus(); };
   byId('secretDialog').addEventListener('close', () => { byId('sdPass').textContent = ''; });
 }
 

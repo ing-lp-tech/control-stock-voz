@@ -204,8 +204,22 @@ export const PLANS = {
 };
 export const planName = p => PLANS[p]?.name || 'Sin plan';
 // Contraseña fácil de dictar: palabra + 4 números (ej.: "mate-4821").
+// Clave fácil de dictar que ya cumple las reglas: palabra con mayúscula + guion + 4 números (ej.: Puma-5294).
 export function makePassword() {
   const words = ['mate', 'sol', 'rio', 'luna', 'pampa', 'tango', 'cielo', 'nube', 'trigo', 'puma', 'monte', 'lago', 'faro', 'ceibo', 'bosque', 'arena'];
   const r = new Uint32Array(2); crypto.getRandomValues(r);
-  return `${words[r[0] % words.length]}-${String(1000 + (r[1] % 9000))}`;
+  const w = words[r[0] % words.length];
+  return `${w[0].toUpperCase()}${w.slice(1)}-${String(1000 + (r[1] % 9000))}`;
+}
+// Reglas para las claves nuevas que pone el administrador. Devuelve cada regla con si se cumple.
+export function passwordRules(pass, username = '') {
+  const p = String(pass || ''), u = String(username || '').toLowerCase();
+  return [
+    { ok: p.length >= 8 && p.length <= 72, text: 'Entre 8 y 72 caracteres' },
+    { ok: /[A-ZÁÉÍÓÚÑ]/.test(p), text: 'Al menos una mayúscula' },
+    { ok: /[a-záéíóúñ]/.test(p), text: 'Al menos una minúscula' },
+    { ok: /\d/.test(p), text: 'Al menos un número' },
+    { ok: p.length > 0 && !/\s/.test(p), text: 'Sin espacios' },
+    { ok: !u || u.length < 3 || !p.toLowerCase().includes(u), text: 'Que no contenga el nombre de usuario' },
+  ];
 }

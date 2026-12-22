@@ -1636,3 +1636,11 @@ dialog.modal.fr-dialog { width: min(560px, calc(100vw - 16px)); }
 .doc-logo-prev { display: grid; place-items: center; min-height: 72px; padding: 10px 14px; border-radius: var(--r); border: 1px dashed var(--border-2); background: #fff; }
 .doc-logo-prev img { max-height: 56px; max-width: 100%; object-fit: contain; }
 .doc-logo-prev .muted { color: #6b6d73; }
+
+/* ---------- Reglas de la clave nueva (admin) ---------- */
+.np-pass { font-size: 18px; letter-spacing: .02em; }
+.pw-rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; font-size: 13.5px; color: var(--muted); }
+.pw-rules li { display: flex; align-items: center; gap: 8px; }
+.pw-rules .i { width: 16px; height: 16px; color: var(--danger); flex: none; }
+.pw-rules li.ok { color: var(--text); }
+.pw-rules li.ok .i { color: var(--success); }
