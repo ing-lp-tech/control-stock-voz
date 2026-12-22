@@ -487,6 +487,11 @@ function renderPanel() {
   const h = new Date().getHours();
   byId('greeting').textContent = `${h < 12 ? 'Buen día' : h < 20 ? 'Buenas tardes' : 'Buenas noches'}${name ? ', ' + name : ''}`;
   byId('todayLabel').textContent = new Date().toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
+  // Inicio de actividad: primer ingreso de mercadería y primera venta (o salida).
+  const a = S.activityStart(), first = a.firstIn ? R.sinceText(a.firstIn) : null, sale = S.pricesOn() && a.firstSale ? ['Primera venta', a.firstSale] : a.firstOut ? ['Primera salida', a.firstOut] : null;
+  byId('panelSince').hidden = !first && !sale;
+  byId('panelSince').innerHTML = [first && `${icon('arrow-in', 'sm')}<span>Primer ingreso de mercadería: <b>${esc(first.date)}</b> (${esc(first.ago)})</span>`,
+    sale && `${icon('cash', 'sm')}<span>${sale[0]}: <b>${esc(R.sinceText(sale[1]).date)}</b> (${esc(R.sinceText(sale[1]).ago)})</span>`].filter(Boolean).map(x => `<span class="since-item">${x}</span>`).join('');
 
   renderPanelSales();
   byId('recentList').innerHTML = state.history.length
@@ -3703,7 +3708,7 @@ function renderReports() {
   const users = [...new Set(state.history.map(h => h.by).filter(Boolean))].sort();
   byId('rpUser').innerHTML = `<option value="">Todo el equipo</option>${users.map(u => `<option value="${esc(u)}" ${u === rp.user ? 'selected' : ''}>@${esc(u)}</option>`).join('')}`;
   const r = R.computeReport(state, { ...rpOpts(), prices: S.pricesOn(), avg: rpAvg });
-  byId('rpBody').innerHTML = state.history.length ? R.renderReport(r, { open: rp.open, avg: rpAvg }) : `<div class="card">${emptyState('layers', 'Todavía no hay datos', 'Los reportes se arman con los movimientos que registres.')}</div>`;
+  byId('rpBody').innerHTML = state.history.length ? R.renderReport(r, { open: rp.open, avg: rpAvg, since: S.activityStart() }) : `<div class="card">${emptyState('layers', 'Todavía no hay datos', 'Los reportes se arman con los movimientos que registres.')}</div>`;
 }
 
 // =========================================================

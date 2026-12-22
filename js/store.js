@@ -739,6 +739,7 @@ function log(kind, action, item, d = {}) {
     ...(d.prices ? { prices: d.prices } : {}),   // cambios de precio de muchos productos: { sku: { cost, price, … } }
     ...(actor ? { by: actor } : {}),
   };
+  if (kind === 'in') markActivity('firstIn', entry.at);
   const pos = d.at ? state.history.findIndex(h => String(h.at) <= entry.at) : 0; // el historial va del más nuevo al más viejo
   state.history.splice(pos < 0 ? state.history.length : pos, 0, entry);
   if (state.history.length > HISTORY_MAX) state.history.length = HISTORY_MAX;
@@ -1310,6 +1311,7 @@ export function createRemito({ kind = 'salida', contact = null, lines = [], note
     if (kind !== 'entrada' && b) remito.blue = { rate: round2(b.rate), day: localDay(remito.at), src: 'venta' };
   }
   state.extra.remitoSeq = number;
+  if (remito.priced && kind !== 'entrada') markActivity('firstSale', remito.at);
   const pos = at ? state.extra.remitos.findIndex(r => String(r.at) <= remito.at) : 0;
   state.extra.remitos.splice(pos < 0 ? state.extra.remitos.length : pos, 0, remito);
   if (state.extra.remitos.length > REMITOS_MAX) state.extra.remitos.length = REMITOS_MAX;
@@ -1317,6 +1319,25 @@ export function createRemito({ kind = 'salida', contact = null, lines = [], note
   return { ok: true, remito };
 }
 export const remitoCode = r => `R-${String(r.number).padStart(5, '0')}`;
+
+// ---------- Inicio de actividad ----------
+// Fecha del primer ingreso de mercadería, de la primera salida y de la primera venta. Se guarda en los ajustes
+// (así no se pierde cuando el historial viejo se recorta) y, para los datos de antes, se calcula del historial.
+function markActivity(key, at) {
+  const a = state.extra.settings?.activity || {};
+  if (!at || (a[key] && a[key] <= at)) return;
+  state.extra.settings = { ...state.extra.settings, activity: { ...a, [key]: at } };
+}
+const earliest = list => list.reduce((m, t) => (t && (!m || t < m) ? t : m), null);
+export function activityStart() {
+  const a = state.extra.settings?.activity || {}, h = state.history.filter(x => !x.lite && !x.voided);
+  const sales = state.extra.remitos.filter(r => !r.voided && r.kind !== 'entrada');
+  return {
+    firstIn: earliest([a.firstIn, ...h.filter(x => historyKind(x) === 'in').map(x => x.at), ...state.extra.remitos.filter(r => !r.voided && r.kind === 'entrada').map(r => r.at)]),
+    firstOut: earliest(h.filter(x => historyKind(x) === 'out').map(x => x.at)),
+    firstSale: earliest([a.firstSale, ...sales.filter(r => r.priced).map(r => r.at)]),
+  };
+}
 // Anula una venta/remito: no se borra, queda marcado con quién, cuándo y por qué. El stock se corrige aparte.
 export function voidRemito(id, reason) {
   const r = state.extra.remitos.find(x => x.id === id);

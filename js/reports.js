@@ -375,11 +375,26 @@ const empty = t => `<p class="muted small" style="padding:8px 0">${esc(t)}</p>`;
 const when = iso => new Date(iso).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
 // view.open: productos con su historial de ventas desplegado.
+// "sábado 22 de noviembre de 2026 · hace 30 días"
+export function sinceText(at) {
+  const t = new Date(at), days = Math.floor((dayKey(Date.now()) - dayKey(t)) / DAY);
+  const ago = days <= 0 ? 'hoy' : days === 1 ? 'ayer' : days < 60 ? `hace ${days} días` : days < 730 ? `hace ${Math.round(days / 30.4)} meses` : `hace ${Math.round(days / 365)} años`;
+  return { date: t.toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }), ago };
+}
+// Tarjeta "Inicio de actividad": primer ingreso de mercadería y primera venta (o salida), de todo el historial.
+export function renderSince(a, prices) {
+  const row = (label, at) => { if (!at) return ''; const s = sinceText(at); return `<li><span>${label}</span><b>${esc(s.date)}</b><small>${esc(s.ago)}</small></li>`; };
+  const sale = prices && a.firstSale ? row('Primera venta', a.firstSale) : row('Primera salida de mercadería', a.firstOut);
+  const rows = row('Primer ingreso de mercadería', a.firstIn) + sale;
+  return rows ? `<section class="panel since-card"><div class="panel-head"><h3>${icon('clock', 'sm')}Inicio de actividad</h3><p>Desde que se empezó a usar la app</p></div><ul class="since-list">${rows}</ul></section>` : '';
+}
+
 export function renderReport(r, view = {}) {
   const people = r.people.filter(p => p.who !== 'sin usuario' || p.moves);
   const alerts = r.fixes.length + r.shortCounts.length + r.offHours.length;
   const s = r.sales;
-  return `<p class="rp-caption">${icon('clock', 'sm')}<span>${esc(r.label)}</span></p>
+  return `${renderSince(view.since || {}, !!s)}
+  <p class="rp-caption">${icon('clock', 'sm')}<span>${esc(r.label)}</span></p>
   ${salesSection(s, r, view)}
   ${renderUsdAverages(r.avg, view.avg)}
   <div class="report-stats">
