@@ -1,6 +1,6 @@
 // Remito en PDF: se genera en el dispositivo (sin servidor) y se comparte por WhatsApp.
 import { loadScript, download, waLink, moneyIn } from './utils.js';
-import { remitoCode, remitoCurrency, PACKS, PAYMENTS, PRICE_PER } from './store.js';
+import { remitoCode, remitoCurrency, socialHandle, PACKS, PAYMENTS, PRICE_PER } from './store.js';
 
 const JSPDF_URL = 'https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js';
 // Las fuentes estándar del PDF usan Latin-1: se reemplazan los pocos caracteres que no entran.
@@ -29,6 +29,12 @@ function serialText(serials = []) {
   }).join(' · ');
 }
 
+// Renglones de datos del negocio debajo del nombre: CUIT, dirección, teléfonos y redes.
+export function docDetails(biz = {}, owner = '') {
+  const contact = [biz.phone && `Tel: ${biz.phone}`, biz.whatsapp && `WhatsApp: ${biz.whatsapp}`].filter(Boolean).join(' · ');
+  const social = [socialHandle(biz.instagram) && `Instagram: ${socialHandle(biz.instagram)}`, socialHandle(biz.tiktok) && `TikTok: ${socialHandle(biz.tiktok)}`, biz.email].filter(Boolean).join(' · ');
+  return [biz.taxId && `CUIT: ${biz.taxId}`, biz.address, contact, social, owner && !biz.name && `Responsable: ${owner}`].filter(Boolean);
+}
 // Tamaño de una imagen en data: (para el logo del comprobante).
 const imageSize = src => new Promise(res => { const i = new Image(); i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = () => res(null); i.src = src; });
 
@@ -43,7 +49,7 @@ export async function buildRemitoPDF(remito, { business = '', owner = '', doc: b
   const title = priced ? (remito.kind === 'entrada' ? 'COMPRA' : 'COMPROBANTE DE VENTA') : remito.kind === 'entrada' ? 'REMITO DE ENTRADA' : 'REMITO';
   const date = new Date(remito.at);
   const name = biz.name || business || 'Mi negocio';
-  const details = [biz.taxId && `CUIT: ${biz.taxId}`, biz.address, [biz.phone && `Tel: ${biz.phone}`, biz.email].filter(Boolean).join(' · '), owner && !biz.name && `Responsable: ${owner}`].filter(Boolean).map(clean);
+  const details = docDetails(biz, owner).map(clean);
   // Logo: hasta 60 × 18 mm, sin deformarlo.
   let logo = null;
   if (/^data:image\/(png|jpeg);base64,/.test(biz.logo || '')) {
@@ -61,13 +67,14 @@ export async function buildRemitoPDF(remito, { business = '', owner = '', doc: b
     doc.text(nameLines, M, ly + (logo ? 4 : 6));
     ly += (logo ? 4 : 6) + (nameLines.length - 1) * 6;
     doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(...muted);
-    details.forEach((t, i) => doc.text(doc.splitTextToSize(t, 110)[0], M, ly + 5 + i * 4.2));
-    ly += 5 + details.length * 4.2;
+    const dl = details.flatMap(t => doc.splitTextToSize(t, 110));
+    dl.forEach((t, i) => doc.text(t, M, ly + 5 + i * 4.2));
+    ly += 5 + dl.length * 4.2;
     doc.setTextColor(...ink).setFont('helvetica', 'bold').setFontSize(13).text(title, W - M, top + 5, { align: 'right' });
     doc.setFontSize(16).text(remitoCode(remito), W - M, top + 12, { align: 'right' });
     doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(...muted)
-      .text(clean(`${date.toLocaleDateString('es-AR')} ${date.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}`), W - M, top + 17, { align: 'right' })
-      .text('Documento no válido como factura', W - M, top + 21, { align: 'right' });
+      .text(clean(`${date.toLocaleDateString('es-AR')} ${date.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}`), W - M, top + 17, { align: 'right' });
+    if (biz.legal) doc.text('Documento no válido como factura', W - M, top + 21, { align: 'right' });
     y = Math.max(top + 28, ly + 2);
     doc.setDrawColor(...line).setLineWidth(0.3).line(M, y, W - M, y);
     y += 6;
@@ -117,7 +124,7 @@ export async function buildRemitoPDF(remito, { business = '', owner = '', doc: b
   // Totales
   y += 6;
   doc.setFont('helvetica', 'bold').setFontSize(10.5).setTextColor(...ink)
-    .text(`${priced ? '' : 'Total: '}${fmtN(totalUnits)} unidades (${fmtN(totalUnits / 12)} docenas) · ${remito.lines.length} artículo${remito.lines.length === 1 ? '' : 's'}`, W - M, y, { align: 'right' });
+    .text(`${priced ? '' : 'Total: '}${fmtN(totalUnits)} unidad${totalUnits === 1 ? '' : 'es'} (${fmtN(totalUnits / 12)} docena${totalUnits === 12 ? '' : 's'}) · ${remito.lines.length} artículo${remito.lines.length === 1 ? '' : 's'}`, W - M, y, { align: 'right' });
   y += 8;
   if (priced) {
     const rowR = (label, value, big = false) => {

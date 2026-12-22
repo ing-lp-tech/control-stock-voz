@@ -2354,7 +2354,8 @@ function initOrders() {
 // =========================================================
 let docLogoTmp; // undefined = sin cambios · null = quitar · 'data:…' = logo nuevo
 const docForm = () => ({ name: byId('docName').value, taxId: byId('docTax').value, address: byId('docAddress').value, phone: byId('docPhone').value,
-  email: byId('docEmail').value, footer: byId('docFooter').value, signature: byId('docSign').checked,
+  whatsapp: byId('docWa').value, instagram: byId('docIg').value, tiktok: byId('docTt').value,
+  email: byId('docEmail').value, footer: byId('docFooter').value, signature: byId('docSign').checked, legal: byId('docLegal').checked,
   logo: docLogoTmp === undefined ? S.docSettings().logo : docLogoTmp });
 function renderDocSettings() {
   const d = S.docSettings();
@@ -2363,6 +2364,12 @@ function renderDocSettings() {
   byId('docAddress').value = d.address || '';
   byId('docPhone').value = d.phone || '';
   byId('docEmail').value = d.email || '';
+  // Si nunca se guardaron, WhatsApp y redes arrancan con los de Mi tienda.
+  const st = S.storeConfig(), fresh = k => !(k in d);
+  byId('docWa').value = fresh('whatsapp') ? (st.whatsapp || '') : d.whatsapp || '';
+  byId('docIg').value = fresh('instagram') ? S.socialHandle(st.instagram) : d.instagram || '';
+  byId('docTt').value = fresh('tiktok') ? S.socialHandle(st.tiktok) : d.tiktok || '';
+  byId('docLegal').checked = !!d.legal;
   byId('docFooter').value = d.footer || '';
   byId('docSign').checked = d.signature !== false;
   docLogoTmp = undefined;

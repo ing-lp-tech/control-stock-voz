@@ -83,15 +83,26 @@ export const setPriceGate = fn => { priceGate = fn; };
 export const pricesOn = () => !!state.extra.settings?.prices && priceGate();
 const saveSettings = patch => { state.extra.settings = { ...state.extra.settings, ...patch, updatedAt: nowIso() }; };
 // ---------- Datos del comprobante (encabezado y pie del PDF de ventas y remitos) ----------
-// { name, taxId, address, phone, email, footer, signature, logo (imagen PNG/JPEG chica, en data:) }. Lo edita la dueña.
+// { name, taxId, address, phone, whatsapp, instagram, tiktok, email, footer, signature, legal, logo (PNG/JPEG chico, en data:) }.
+// Lo edita la dueña. legal: mostrar "Documento no válido como factura".
+// "@usuario" de una red social, aunque se haya pegado el link completo.
+export function socialHandle(v) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  const m = s.match(/(?:instagram\.com|tiktok\.com|facebook\.com)\/@?([\w.]+)/i);
+  if (!m && /^https?:\/\/|\.com/i.test(s)) return ''; // link sin usuario
+  const h = (m ? m[1] : s.replace(/^@+/, '')).replace(/[/?#].*$/, '');
+  return h ? `@${h}` : '';
+}
 export const docSettings = () => { const d = state.extra.settings?.doc; return d && typeof d === 'object' && !Array.isArray(d) ? d : {}; };
 const DOC_LOGO = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/;
 export function saveDocSettings(p = {}) {
   const d = { ...docSettings() };
-  for (const [k, n] of [['name', 80], ['taxId', 40], ['address', 160], ['phone', 40], ['email', 120], ['footer', 200]]) {
-    if (k in p) { const v = String(p[k] ?? '').replace(/\s+/g, ' ').trim().slice(0, n); if (v) d[k] = v; else delete d[k]; }
+  for (const [k, n] of [['name', 80], ['taxId', 40], ['address', 160], ['phone', 40], ['whatsapp', 40], ['instagram', 120], ['tiktok', 120], ['email', 120], ['footer', 200]]) {
+    if (k in p) { const v = String(p[k] ?? '').replace(/\s+/g, ' ').trim().slice(0, n); if (v || ['whatsapp', 'instagram', 'tiktok'].includes(k)) d[k] = v; else delete d[k]; }
   }
   if ('signature' in p) d.signature = !!p.signature;
+  if ('legal' in p) d.legal = !!p.legal;
   if ('logo' in p) { if (DOC_LOGO.test(p.logo || '') && p.logo.length <= 90000) d.logo = p.logo; else delete d.logo; }
   saveSettings({ doc: d });
   commit('settings');

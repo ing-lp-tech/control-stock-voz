@@ -542,7 +542,7 @@
        <li><b>Anular una venta</b> (solo la dueña): en <b>Clientes → remitos</b> tocá la venta → <b>Anular</b>. Podés devolver la mercadería al stock en el mismo paso.</li>
        <li><b>Reportes</b> muestra cuánto vendiste, el ticket promedio, la ganancia estimada y las ventas por cliente y forma de pago.</li>
        <li>Los empleados ven el precio de venta, pero <b>no el de costo</b>, y no pueden cambiar precios.</li>
-       <li>El comprobante dice <b>«Documento no válido como factura»</b>: no reemplaza a la factura de AFIP/ARCA.</li>
+       <li>El comprobante <b>no reemplaza a la factura</b> de ARCA (ex AFIP). Si lo necesitás, activá la leyenda «Documento no válido como factura» en <b>Cuenta → Datos del comprobante</b>.</li>
       </ul>
      </details>
 
@@ -893,10 +893,15 @@
          <div class="field"><label for="docTax">CUIT / DNI</label><input id="docTax" class="input" maxlength="40" inputmode="numeric" placeholder="Opcional"></div>
          <div class="field"><label for="docPhone">Teléfono</label><input id="docPhone" class="input" type="tel" maxlength="40" placeholder="Opcional"></div>
          <div class="field"><label for="docAddress">Dirección</label><input id="docAddress" class="input" maxlength="160" placeholder="Opcional"></div>
-         <div class="field"><label for="docEmail">Email, web o Instagram</label><input id="docEmail" class="input" maxlength="120" placeholder="Opcional"></div>
+         <div class="field"><label for="docWa">WhatsApp</label><input id="docWa" class="input" type="tel" maxlength="40" placeholder="Ej.: 11 6202 1005"></div>
+         <div class="field"><label for="docIg">Instagram</label><input id="docIg" class="input" maxlength="120" placeholder="@tunegocio o link"></div>
+         <div class="field"><label for="docTt">TikTok</label><input id="docTt" class="input" maxlength="120" placeholder="@tunegocio o link"></div>
+         <div class="field"><label for="docEmail">Email o web</label><input id="docEmail" class="input" maxlength="120" placeholder="Opcional"></div>
         </div>
         <div class="field"><label for="docFooter">Mensaje al pie</label><input id="docFooter" class="input" maxlength="200" placeholder="Ej.: ¡Gracias por tu compra! · Cambios dentro de los 30 días"><p class="hint">Sirve también para los datos de transferencia (alias o CBU).</p></div>
         <label class="switch"><input type="checkbox" id="docSign"><span class="track"></span><span>Lugar para firma, aclaración y DNI</span></label>
+        <label class="switch"><input type="checkbox" id="docLegal"><span class="track"></span><span>Leyenda «Documento no válido como factura»</span></label>
+        <p class="hint" style="margin-top:-6px">ARCA (ex AFIP) pide esa leyenda en los comprobantes que no son factura (remitos, presupuestos). Activala si la necesitás.</p>
         <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn btn-primary" type="submit" id="docSave"><i data-i="check"></i>Guardar</button><button class="btn btn-ghost" type="button" id="docPreview"><i data-i="eye"></i>Ver PDF de ejemplo</button></div>
        </form>
       </div>
